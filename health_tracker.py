@@ -5,6 +5,8 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Dict, Any, List, Optional
 
+from exercise_records import save_exercise_record
+
 DB_PATH = Path(__file__).with_name("workout_history.db")
 
 
@@ -58,6 +60,14 @@ class HealthTracker:
                     notes TEXT
                 )"""
             )
+            columns = {
+                row[1]
+                for row in c.execute("PRAGMA table_info(exercise_goals)").fetchall()
+            }
+            if "target_value" not in columns:
+                c.execute("ALTER TABLE exercise_goals ADD COLUMN target_value INTEGER")
+            if "target_unit" not in columns:
+                c.execute("ALTER TABLE exercise_goals ADD COLUMN target_unit TEXT")
 
             conn.commit()
         except sqlite3.OperationalError:
@@ -105,6 +115,20 @@ class HealthTracker:
                     posture_score,
                     notes,
                 )
+            )
+            session_id = int(c.lastrowid)
+            save_exercise_record(
+                "default-user",
+                exercise_name,
+                recorded_at=datetime.now(),
+                duration_seconds=duration_seconds,
+                repetitions=repetitions,
+                sets=sets,
+                posture_accuracy=posture_score if posture_score > 0 else None,
+                notes=notes,
+                source_type="exercise_sessions",
+                source_id=session_id,
+                connection=conn,
             )
             conn.commit()
             return True
@@ -216,7 +240,8 @@ class HealthTracker:
 
         try:
             c.execute(
-                """SELECT target_frequency_per_week, target_duration_minutes, start_date, notes
+                """SELECT target_frequency_per_week, target_duration_minutes, start_date, notes,
+                          target_value, target_unit
                    FROM exercise_goals
                    WHERE exercise_name = ?""",
                 (exercise_name,)
@@ -229,10 +254,56 @@ class HealthTracker:
                     "target_duration_minutes": row[1],
                     "start_date": row[2],
                     "notes": row[3],
+                    "target_value": row[4],
+                    "target_unit": row[5],
                 }
             return None
         except sqlite3.OperationalError:
             return None
+        finally:
+            conn.close()
+
+    def set_daily_exercise_goal(
+        self,
+        exercise_name: str,
+        target_value: int,
+        target_unit: str,
+        notes: str = "",
+    ) -> bool:
+        """Store the daily metric target for any exercise without replacing legacy weekly goals."""
+        conn = sqlite3.connect(str(DB_PATH))
+        try:
+            existing = conn.execute(
+                "SELECT target_frequency_per_week, target_duration_minutes FROM exercise_goals WHERE exercise_name = ?",
+                (exercise_name,),
+            ).fetchone()
+            frequency = int(existing[0]) if existing else 3
+            duration = int(existing[1]) if existing else max(5, target_value if target_unit == "분" else 15)
+            conn.execute(
+                """INSERT INTO exercise_goals (
+                       exercise_name, target_frequency_per_week, target_duration_minutes,
+                       start_date, notes, target_value, target_unit
+                   ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(exercise_name) DO UPDATE SET
+                       target_value = excluded.target_value,
+                       target_unit = excluded.target_unit,
+                       notes = excluded.notes
+                   """,
+                (
+                    exercise_name,
+                    frequency,
+                    duration,
+                    datetime.now().strftime("%Y-%m-%d"),
+                    notes,
+                    max(0, int(target_value)),
+                    str(target_unit),
+                ),
+            )
+            conn.commit()
+            return True
+        except sqlite3.Error as error:
+            print(f"Error setting daily exercise goal: {error}")
+            return False
         finally:
             conn.close()
 

@@ -1,0 +1,11 @@
+libxcb1
+libx11-6
+libx11-xcb1
+libxext6
+libxrender1
+libglib2.0-0
+libopenblas0
+libgomp1
+libjasper-dev
+libtiff5
+libjasper1

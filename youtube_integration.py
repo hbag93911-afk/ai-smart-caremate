@@ -76,6 +76,8 @@ class YouTubeVideoInfo:
 
     def _format_duration(self) -> str:
         """시간을 HH:MM:SS 형식으로 변환"""
+        if not self.duration_seconds:
+            return "정보 없음"
         minutes = self.duration_seconds // 60
         seconds = self.duration_seconds % 60
         if minutes >= 60:
@@ -240,6 +242,10 @@ class YouTubeSearcher:
                 "playability": "playable"
             }
         ],
+        "풀업": [
+            {"video_id": "eGo4IYlbE5g", "title": "초보자 풀업 자세와 진행법", "channel": "Calisthenicmovement", "duration_seconds": 0, "difficulty": "중급자", "description": "풀업 기본 자세와 보조 운동 진행 방법을 안내합니다."},
+            {"video_id": "s1zEnQ5QUz8", "title": "고급 풀업 근력 운동", "channel": "HASfit", "duration_seconds": 0, "difficulty": "고급자", "description": "풀업 반복 수를 늘리기 위한 고급 근력 루틴입니다."},
+        ],
         "플랭크": [
             {
                 "video_id": "XVNHlPmJcKg",
@@ -372,9 +378,80 @@ class YouTubeSearcher:
         ]
     }
 
+    # 2026-11-30 기준 YouTube oEmbed로 존재 여부를 확인한 운동별 시범 영상.
+    VERIFIED_VIDEOS = {
+        "스쿼트": [
+            {"video_id": "otzWCWpuW-A", "title": "스쿼트 초보자 자세와 동작 가이드", "channel": "Athlean-XX for Women", "duration_seconds": 468, "difficulty": "초보자", "description": "기본 스쿼트 자세, 무릎과 발 정렬, 안전한 동작 범위를 단계별로 안내합니다."},
+            {"video_id": "y5XJ5XspJxo", "title": "스쿼트 자세 완전 분석", "channel": "Luke Johnson", "duration_seconds": 0, "difficulty": "중급자", "description": "Dr Mike Zourdos가 스쿼트 자세와 힘 전달을 자세히 설명합니다."},
+        ],
+        "걷기": [
+            {"video_id": "baO6jTGmNFs", "title": "초보자 실내 걷기 운동", "channel": "Lucy Wyndham-Read", "duration_seconds": 0, "difficulty": "초보자", "description": "집에서 따라 할 수 있는 걷기와 워킹 톤 루틴입니다."},
+            {"video_id": "2vQP0nJT76Q", "title": "올바른 걷기 발 디딤 자세", "channel": "Todd Martin MD", "duration_seconds": 0, "difficulty": "중급자", "description": "보행 시 발 착지와 이동 자세를 의학 관점에서 설명합니다."},
+        ],
+        "산책": [
+            {"video_id": "2vQP0nJT76Q", "title": "편안한 산책을 위한 올바른 보행", "channel": "Todd Martin MD", "duration_seconds": 0, "difficulty": "초보자", "description": "산책 시 발 착지와 부담을 줄이는 보행 방법을 설명합니다."},
+            {"video_id": "baO6jTGmNFs", "title": "활력 있는 실내 워킹 루틴", "channel": "Lucy Wyndham-Read", "duration_seconds": 0, "difficulty": "중급자", "description": "짧은 거리에서도 꾸준히 걸을 수 있는 워킹 루틴입니다."},
+        ],
+        "스트레칭": [
+            {"video_id": "flDQ-Av5DZ8", "title": "15분 전신 스트레칭", "channel": "MadFit", "duration_seconds": 900, "difficulty": "초보자", "description": "운동 전후 사용할 수 있는 전신 유연성 루틴입니다."},
+            {"video_id": "idazJa33rio", "title": "30분 전신 스트레칭 요가", "channel": "YOGATX", "duration_seconds": 1800, "difficulty": "중급자", "description": "전신 관절 움직임과 근육 이완을 위한 요가 스트레칭입니다."},
+        ],
+        "팔 굽혀펴기": [
+            {"video_id": "-MgLuKhecF4", "title": "초보자 팔굽혀펴기 단계별 진행", "channel": "Insane Athlete", "duration_seconds": 0, "difficulty": "초보자", "description": "팔굽혀펴기가 어려운 사용자를 위한 단계별 자세 연습입니다."},
+            {"video_id": "IODxDxX7oi4", "title": "팔굽혀펴기 정확한 자세", "channel": "Calisthenicmovement", "duration_seconds": 0, "difficulty": "중급자", "description": "어깨와 몸통 정렬을 유지하는 팔굽혀펴기 자세를 설명합니다."},
+        ],
+        "풀업": [
+            {"video_id": "eGo4IYlbE5g", "title": "풀업 자세와 진행법", "channel": "Calisthenicmovement", "duration_seconds": 0, "difficulty": "중급자", "description": "풀업 기본 자세와 보조 운동 진행 방법을 안내합니다."},
+            {"video_id": "s1zEnQ5QUz8", "title": "고급 풀업 근력 운동", "channel": "HASfit", "duration_seconds": 0, "difficulty": "고급자", "description": "풀업 반복 수를 늘리기 위한 고급 근력 루틴입니다."},
+        ],
+        "플랭크": [
+            {"video_id": "pfyrSu7lthA", "title": "플랭크 자세 단계별 안내", "channel": "FitnessGlo", "duration_seconds": 0, "difficulty": "초보자", "description": "코어, 어깨와 허리를 안정시키는 기본 플랭크 자세입니다."},
+            {"video_id": "jaAu0BqN9b8", "title": "플랭크 올바른 자세와 변형", "channel": "BuiltLean", "duration_seconds": 0, "difficulty": "중급자", "description": "기본 플랭크와 강도를 높이는 변형 동작을 안내합니다."},
+        ],
+        "런지": [
+            {"video_id": "wrwwXE_x-pQ", "title": "초보자 런지 자세 가이드", "channel": "Mind Body Soul", "duration_seconds": 0, "difficulty": "초보자", "description": "런지 보폭, 무릎 방향과 상체 안정 방법을 설명합니다."},
+            {"video_id": "rYYK447lC2U", "title": "런지 정확한 자세", "channel": "OfficialBarstarzz", "duration_seconds": 0, "difficulty": "중급자", "description": "대퇴사두근, 엉덩이와 햄스트링을 사용하는 런지 동작입니다."},
+        ],
+        "상체 근력": [
+            {"video_id": "1fl854HTRCo", "title": "12분 초보자 상체 근력 운동", "channel": "HASfit", "duration_seconds": 720, "difficulty": "초보자", "description": "초보자도 따라 할 수 있는 상체 근력 루틴입니다."},
+            {"video_id": "IODxDxX7oi4", "title": "체중을 이용한 상체 동작", "channel": "Calisthenicmovement", "duration_seconds": 0, "difficulty": "중급자", "description": "팔, 가슴과 코어를 함께 사용하는 상체 운동 자세를 다룹니다."},
+        ],
+        "하체 근력": [
+            {"video_id": "rpUN39FzpQo", "title": "초보자 하체 근력 운동", "channel": "HASfit", "duration_seconds": 0, "difficulty": "초보자", "description": "다리와 엉덩이를 강화하는 초보자 하체 운동 루틴입니다."},
+            {"video_id": "otzWCWpuW-A", "title": "하체 기본기: 스쿼트 자세", "channel": "Athlean-XX for Women", "duration_seconds": 468, "difficulty": "중급자", "description": "하체 근력 운동의 기본 동작인 스쿼트를 정확하게 수행합니다."},
+        ],
+        "코어 운동": [
+            {"video_id": "Gm2TDa2J0a8", "title": "3분 초보자 코어 운동", "channel": "HASfit", "duration_seconds": 180, "difficulty": "초보자", "description": "짧은 시간에 복근과 몸통 안정성을 훈련합니다."},
+            {"video_id": "cAINihyvQzc", "title": "초급 코어 유산소 운동", "channel": "Group HIIT", "duration_seconds": 0, "difficulty": "중급자", "description": "기구 없이 코어와 심폐 지구력을 함께 강화합니다."},
+        ],
+        "균형 운동": [
+            {"video_id": "Ja50z8hfHvw", "title": "초보자 균형 연습", "channel": "Cardio & Weight Training Workout Videos", "duration_seconds": 120, "difficulty": "초보자", "description": "코어와 다리를 사용해 균형을 기르는 짧은 연습입니다."},
+            {"video_id": "Nc62Ju2kUAc", "title": "간단한 균형 감각 운동", "channel": "AskDoctorJo", "duration_seconds": 0, "difficulty": "중급자", "description": "발목 안정과 보행 균형을 위한 점진적 운동입니다."},
+        ],
+        "홈트레이닝": [
+            {"video_id": "uSzQyTWThBI", "title": "초보자 근력 홈트레이닝", "channel": "HASfit", "duration_seconds": 0, "difficulty": "초보자", "description": "집에서 따라 하는 기본 근력 운동 루틴입니다."},
+            {"video_id": "cAINihyvQzc", "title": "기구 없는 코어 홈트레이닝", "channel": "Group HIIT", "duration_seconds": 0, "difficulty": "중급자", "description": "기구 없이 심폐 능력과 코어를 함께 훈련합니다."},
+        ],
+        "요가": [
+            {"video_id": "0eJoUIBhLkE", "title": "초보자 마음챙김 요가 20분", "channel": "Yoga With Adriene", "duration_seconds": 1200, "difficulty": "초보자", "description": "호흡과 초보자 동작을 중심으로 하는 20분 요가입니다."},
+            {"video_id": "xmeNZI8inWI", "title": "20분 요가 플로우", "channel": "Yoga With Adriene", "duration_seconds": 1200, "difficulty": "중급자", "description": "기초 호흡과 연속 동작으로 이어지는 요가 루틴입니다."},
+        ],
+        "근력 운동": [
+            {"video_id": "uSzQyTWThBI", "title": "초보자 웨이트 근력 운동", "channel": "HASfit", "duration_seconds": 0, "difficulty": "초보자", "description": "기본 중량 운동으로 전신 근력을 시작하는 루틴입니다."},
+            {"video_id": "1fl854HTRCo", "title": "12분 상체 근력 루틴", "channel": "HASfit", "duration_seconds": 720, "difficulty": "중급자", "description": "팔, 어깨와 가슴을 강화하는 짧은 근력 루틴입니다."},
+        ],
+    }
+    RECOMMENDED_VIDEOS = VERIFIED_VIDEOS
+    EXERCISE_ALIASES = {
+        "팔 굽혀 펴기": "팔 굽혀펴기",
+        "상체 근력 운동": "상체 근력",
+        "하체 근력 운동": "하체 근력",
+    }
+
     def __init__(self):
         """검색기를 초기화합니다."""
         self._ensure_cache_table()
+        self._availability_cache: Dict[str, tuple] = {}
 
     def _ensure_cache_table(self) -> None:
         """캐시 테이블을 생성합니다."""
@@ -418,32 +495,57 @@ class YouTubeSearcher:
         Returns:
             유튜브 영상 정보 목록
         """
-        # 먼저 캐시에서 검색
-        cached = self._get_cached_videos(exercise_name, difficulty)
-        if cached:
-            return cached[:limit]
-
-        # 사전 정의된 영상에서 검색
         videos = []
-        if exercise_name in self.RECOMMENDED_VIDEOS:
-            for video_data in self.RECOMMENDED_VIDEOS[exercise_name]:
+        catalog_name = self.EXERCISE_ALIASES.get(exercise_name, exercise_name)
+        source = self.VERIFIED_VIDEOS.get(catalog_name, [])
+        for video_data in source:
                 if difficulty is None or video_data.get("difficulty") == difficulty:
+                    video_id = video_data["video_id"]
+                    availability = self._check_availability(video_id)
+                    if availability is False:
+                        continue
                     video_info = YouTubeVideoInfo(
-                        video_id=video_data["video_id"],
+                        video_id=video_id,
                         title=video_data["title"],
                         channel=video_data["channel"],
                         duration_seconds=video_data["duration_seconds"],
-                        thumbnail_url=video_data["thumbnail_url"],
+                        thumbnail_url=f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg",
                         description=video_data.get("description", ""),
                         difficulty=video_data.get("difficulty", "초보자"),
-                        playability=video_data.get("playability", "playable")
+                        playability="playable",
                     )
                     videos.append(video_info)
 
-                    # 캐시에 저장
                     self._cache_video(exercise_name, video_info)
 
         return [v.to_dict() for v in videos[:limit]]
+
+    def _check_availability(self, video_id: str) -> Optional[bool]:
+        """Confirm a direct link without treating temporary network failure as deletion."""
+        now = datetime.now()
+        cached = self._availability_cache.get(video_id)
+        if cached and (now - cached[0]).total_seconds() < 3600:
+            return cached[1]
+
+        try:
+            response = requests.get(
+                "https://www.youtube.com/oembed",
+                params={
+                    "url": f"https://www.youtube.com/watch?v={video_id}",
+                    "format": "json",
+                },
+                timeout=4,
+            )
+            available = True if response.status_code == 200 else (None if response.status_code >= 500 else False)
+        except requests.RequestException:
+            available = None
+        self._availability_cache[video_id] = (now, available)
+        return available
+
+    @staticmethod
+    def search_fallback_url(exercise_name: str) -> str:
+        query = urllib.parse.quote_plus(f"{exercise_name} 올바른 자세 운동 시범영상")
+        return f"https://www.youtube.com/results?search_query={query}"
 
     def search_all_difficulties(
         self,
@@ -571,7 +673,7 @@ class YouTubeSearcher:
                     video_info.duration_seconds,
                     video_info.difficulty,
                     video_info.thumbnail_url,
-                    datetime.now()
+                    datetime.now().isoformat()
                 )
             )
             conn.commit()
@@ -580,7 +682,7 @@ class YouTubeSearcher:
 
     def get_all_exercises(self) -> List[str]:
         """모든 운동 카테고리 반환"""
-        return list(self.RECOMMENDED_VIDEOS.keys())
+        return list(self.VERIFIED_VIDEOS.keys())
 
 
 class VideoWatchTracker:

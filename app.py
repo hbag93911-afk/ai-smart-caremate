@@ -6,17 +6,38 @@ from datetime import datetime
 from pathlib import Path
 
 import altair as alt
-import cv2
 import streamlit as st
 import streamlit.components.v1 as components
 
+# OpenCV import - cv2를 try-except로 감싸서 Linux 환경의 GUI 라이브러리 오류 처리
+try:
+    import cv2
+    CV2_AVAILABLE = True
+except ImportError as e:
+    CV2_AVAILABLE = False
+    CV2_ERROR = str(e)
+    cv2 = None
+
 from camera import CameraError, CameraManager
 from pose_detection import PoseDetector
+from posture_analysis import init_personal_analysis_tables
+from data_reset import reset_all_activity_records
 from squat_analysis import SquatAnalyzer
 from walk_analysis import WalkAnalyzer
 from goal_manager import GoalManager
-from analytics import Analytics
-from workout_recommendation import WorkoutRecommender, UserProfile
+from analytics import Analytics, _safe_float, _safe_int
+from exercise_records import (
+    EXERCISES,
+    HOLD_EXERCISE,
+    REP_EXERCISES,
+    WALK_EXERCISES,
+    daily_trend,
+    init_exercise_records,
+    load_exercise_records,
+    save_exercise_record,
+    summarize_records,
+)
+from workout_recommendation import WorkoutRecommender, UserProfile, init_recommendation_table
 from health_tracker import HealthTracker
 from youtube_integration import YouTubeSearcher, VideoWatchTracker
 from home_dashboard_new import render_new_home_dashboard
@@ -29,8 +50,9 @@ from ui_renderers import (
     render_goal_management_new,
 )
 
-MODEL_PATH = "pose_landmarker_lite.task"
-DB_PATH = Path(__file__).with_name("workout_history.db")
+APP_DIR = Path(__file__).resolve().parent
+MODEL_PATH = (APP_DIR / "pose_landmarker_lite.task").resolve()
+DB_PATH = (APP_DIR / "workout_history.db").resolve()
 
 
 st.set_page_config(
@@ -46,7 +68,12 @@ def ensure_session_state() -> None:
         "camera": None,
         "camera_running": False,
         "pose_detector": None,
+        "pose_detector_model_path": "",
+        "user_id": "default-user",
+        "latest_posture_analysis": None,
         "camera_error": "",
+        "posture_camera_active": False,
+        "posture_camera_error": "",
         "workout_running": False,
         "workout_paused": False,
         "workout_seconds": 0.0,
@@ -137,8 +164,22 @@ def stop_camera() -> None:
 def start_camera() -> None:
     """웹캠을 열고 포즈 감지기를 준비합니다."""
     try:
-        if st.session_state.pose_detector is None:
-            st.session_state.pose_detector = PoseDetector(model_path=MODEL_PATH)
+        # OpenCV가 없는 경우 오류 처리
+        if not CV2_AVAILABLE:
+            st.session_state.camera_error = (
+                f"OpenCV 라이브러리를 사용할 수 없습니다.\n"
+                f"오류: {CV2_ERROR}\n\n"
+                f"Linux 환경에서 필요한 시스템 라이브러리가 설치되지 않았을 수 있습니다.\n"
+                f"카메라 기능은 사용할 수 없지만 다른 모든 기능은 정상입니다."
+            )
+            st.session_state.camera_running = False
+            return
+
+        detector = st.session_state.get("pose_detector")
+        if detector is None or st.session_state.get("pose_detector_model_path") != str(MODEL_PATH):
+            detector = PoseDetector(model_path=MODEL_PATH)
+            st.session_state["pose_detector"] = detector
+            st.session_state["pose_detector_model_path"] = str(MODEL_PATH)
 
         camera = CameraManager(camera_index=int(st.session_state.settings["camera_index"]))
         camera.start()
@@ -152,6 +193,9 @@ def start_camera() -> None:
         st.session_state.camera_error = str(error)
         st.session_state.camera_running = False
     except RuntimeError as error:
+        st.session_state.camera_error = str(error)
+        st.session_state.camera_running = False
+    except ImportError as error:
         st.session_state.camera_error = str(error)
         st.session_state.camera_running = False
 
@@ -223,7 +267,7 @@ def save_workout_record(
     avg_posture_accuracy: float,
 ) -> None:
     with sqlite3.connect(DB_PATH) as connection:
-        connection.execute(
+        cursor = connection.execute(
             """
             INSERT INTO workout_records (
                 workout_date, exercise_type, total_count, workout_seconds, avg_posture_accuracy
@@ -236,6 +280,22 @@ def save_workout_record(
                 float(workout_seconds),
                 float(avg_posture_accuracy),
             ),
+        )
+        save_exercise_record(
+            str(st.session_state.get("user_id", "default-user")),
+            exercise_type,
+            recorded_at=workout_date,
+            duration_seconds=workout_seconds,
+            repetitions=total_count,
+            posture_accuracy=avg_posture_accuracy,
+            goal_rate=(
+                min(100.0, float(total_count) / float(st.session_state.get("goal_target", 20)) * 100.0)
+                if float(st.session_state.get("goal_target", 20) or 0)
+                else 0.0
+            ),
+            source_type="workout_records",
+            source_id=int(cursor.lastrowid),
+            connection=connection,
         )
         connection.commit()
 
@@ -260,7 +320,15 @@ def load_recent_workout_records(limit: int = 5):
             """,
             (int(limit),),
         ).fetchall()
-    return [dict(row) for row in rows]
+    return [
+        {
+            **dict(row),
+            "total_count": _safe_int(row["total_count"]),
+            "workout_seconds": _safe_float(row["workout_seconds"]),
+            "avg_posture_accuracy": _safe_float(row["avg_posture_accuracy"]),
+        }
+        for row in rows
+    ]
 
 
 def load_daily_workout_trend(limit_days: int = 30):
@@ -276,7 +344,13 @@ def load_daily_workout_trend(limit_days: int = 30):
             """,
             (int(limit_days),),
         ).fetchall()
-    daily_rows = [dict(row) for row in rows]
+    daily_rows = [
+        {
+            **dict(row),
+            "total_count": _safe_int(row["total_count"]),
+        }
+        for row in rows
+    ]
     daily_rows.reverse()
     return daily_rows
 
@@ -291,7 +365,7 @@ def save_walk_record(
     avg_posture_accuracy: float,
 ) -> None:
     with sqlite3.connect(DB_PATH) as connection:
-        connection.execute(
+        cursor = connection.execute(
             """
             INSERT INTO walk_records (
                 walk_date, duration_seconds, total_steps, cadence, avg_left_right_balance, gait_symmetry, avg_posture_accuracy
@@ -306,6 +380,23 @@ def save_walk_record(
                 float(gait_symmetry),
                 float(avg_posture_accuracy),
             ),
+        )
+        save_exercise_record(
+            str(st.session_state.get("user_id", "default-user")),
+            "걷기",
+            recorded_at=walk_date,
+            duration_seconds=duration_seconds,
+            steps=total_steps,
+            distance_km=float(total_steps) * 0.0007,
+            posture_accuracy=avg_posture_accuracy,
+            goal_rate=(
+                min(100.0, float(total_steps) / float(st.session_state.get("walk_goal_target", 5000)) * 100.0)
+                if float(st.session_state.get("walk_goal_target", 5000) or 0)
+                else 0.0
+            ),
+            source_type="walk_records",
+            source_id=int(cursor.lastrowid),
+            connection=connection,
         )
         connection.commit()
 
@@ -330,7 +421,18 @@ def load_recent_walk_records(limit: int = 5):
             """,
             (int(limit),),
         ).fetchall()
-    return [dict(row) for row in rows]
+    return [
+        {
+            **dict(row),
+            "duration_seconds": _safe_float(row["duration_seconds"]),
+            "total_steps": _safe_int(row["total_steps"]),
+            "cadence": _safe_float(row["cadence"]),
+            "avg_left_right_balance": _safe_float(row["avg_left_right_balance"]),
+            "gait_symmetry": _safe_float(row["gait_symmetry"]),
+            "avg_posture_accuracy": _safe_float(row["avg_posture_accuracy"]),
+        }
+        for row in rows
+    ]
 
 
 def load_daily_walk_trend(limit_days: int = 30):
@@ -346,7 +448,13 @@ def load_daily_walk_trend(limit_days: int = 30):
             """,
             (int(limit_days),),
         ).fetchall()
-    daily_rows = [dict(row) for row in rows]
+    daily_rows = [
+        {
+            **dict(row),
+            "total_steps": _safe_int(row["total_steps"]),
+        }
+        for row in rows
+    ]
     daily_rows.reverse()
     return daily_rows
 
@@ -440,6 +548,9 @@ def play_alert_beep(placeholder, message: str) -> None:
 
 ensure_session_state()
 init_workout_db()
+init_personal_analysis_tables()
+init_recommendation_table()
+init_exercise_records()
 
 st.markdown(
     """
@@ -1028,7 +1139,7 @@ def render_walk_page() -> None:
         summary_placeholder.info("보행 분석: 대기 중 | 걸음 수: 0 | 케이던스: - | 상태: 준비")
 
 
-def render_workout_stats() -> None:
+def render_workout_stats_legacy() -> None:
     st.title("운동 기록 및 통계")
     st.caption("저장된 운동 이력과 날짜별 변화를 확인합니다.")
 
@@ -1136,6 +1247,169 @@ def render_workout_stats() -> None:
         else:
             st.info("아직 운동 활동 기록이 없습니다.")
 
+
+
+def render_workout_stats() -> None:
+    st.title("운동 기록 및 통계")
+    st.caption("운동 종류별 오늘·누적·주간·월간 기록과 변화 추이를 확인합니다.")
+    user_id = str(st.session_state.get("user_id", "default-user"))
+    selected_exercise = st.selectbox("운동 종류", ["통합", *EXERCISES], key="stats_exercise_select")
+
+    with st.expander("➕ 운동 기록 추가", expanded=False):
+        record_exercise = st.selectbox("기록할 운동", EXERCISES, key="stats_record_exercise")
+        record_date = st.date_input("운동 날짜", value=datetime.now().date(), key="stats_record_date")
+        record_time = st.time_input(
+            "운동 시작 시간",
+            value=datetime.now().time().replace(second=0, microsecond=0),
+            key="stats_record_time",
+        )
+        duration_minutes = st.number_input("수행 시간(분)", min_value=0.0, value=10.0, step=1.0, key="stats_duration_minutes")
+        repetitions = sets = steps = hold_seconds = 0
+        distance_km = 0.0
+        col1, col2, col3 = st.columns(3)
+        with col1:
+            if record_exercise in REP_EXERCISES:
+                repetitions = int(st.number_input("반복 횟수", min_value=0, value=10, key="stats_repetitions"))
+                sets = int(st.number_input("세트 수", min_value=0, value=2, key="stats_sets"))
+            elif record_exercise in WALK_EXERCISES:
+                steps = int(st.number_input("걸음 수", min_value=0, value=1000, key="stats_steps"))
+            elif record_exercise == HOLD_EXERCISE:
+                hold_seconds = float(st.number_input("유지 시간(초)", min_value=0.0, value=60.0, step=5.0, key="stats_hold_seconds"))
+        with col2:
+            if record_exercise in WALK_EXERCISES:
+                distance_km = float(st.number_input("거리(km)", min_value=0.0, value=0.7, step=0.1, key="stats_distance"))
+            posture_accuracy = st.number_input(
+                "평균 자세 정확도(%)", min_value=0.0, max_value=100.0, value=0.0,
+                help="카메라 분석 없이 기록하면 0으로 두세요.", key="stats_posture_accuracy",
+            )
+        with col3:
+            calories = st.number_input(
+                "소모 칼로리(kcal, 0이면 자동 추정)", min_value=0.0, value=0.0,
+                key="stats_calories",
+            )
+            goal_rate = st.number_input(
+                "목표 달성률(%)", min_value=0.0, max_value=100.0, value=0.0,
+                key="stats_goal_rate",
+            )
+        notes = st.text_input("메모", key="stats_record_notes")
+        if st.button("💾 운동 기록 저장", key="save_manual_exercise_record", use_container_width=True):
+            save_exercise_record(
+                user_id,
+                record_exercise,
+                recorded_at=f"{record_date:%Y-%m-%d} {record_time:%H:%M}:00",
+                duration_seconds=duration_minutes * 60,
+                repetitions=repetitions,
+                sets=sets,
+                steps=steps,
+                distance_km=distance_km,
+                hold_seconds=hold_seconds,
+                calories=None if calories == 0 else calories,
+                posture_accuracy=None if posture_accuracy == 0 else posture_accuracy,
+                goal_rate=goal_rate,
+                notes=notes or "수동 운동 기록",
+                source_type="manual",
+            )
+            st.success(f"{record_exercise} 기록을 저장했습니다.")
+            st.rerun()
+
+    records = load_exercise_records(
+        user_id,
+        None if selected_exercise == "통합" else selected_exercise,
+        limit=5000,
+    )
+    summary = summarize_records(records)
+
+    if selected_exercise == "통합":
+        all_data = summary["all"]
+        cols = st.columns(4)
+        cols[0].metric("전체 반복", f"{all_data['repetitions']:,}회")
+        cols[1].metric("전체 운동 시간", f"{all_data['duration_minutes']:.1f}분")
+        cols[2].metric("전체 소모 칼로리", f"{all_data['calories']:.1f}kcal")
+        cols[3].metric("전체 세션", f"{all_data['sessions']}회")
+        exercise_minutes: Dict[str, float] = {}
+        for record in records:
+            exercise_minutes[record["exercise_name"]] = (
+                exercise_minutes.get(record["exercise_name"], 0.0)
+                + max(record["duration_seconds"] / 60.0, 1.0)
+            )
+        if exercise_minutes:
+            most_common = max(exercise_minutes, key=exercise_minutes.get)
+            st.info(f"가장 많이 한 운동: **{most_common}** ({exercise_minutes[most_common]:.1f}분)")
+            ratio_data = [
+                {"운동 종류": name, "운동 시간": minutes}
+                for name, minutes in exercise_minutes.items()
+            ]
+            ratio_chart = (
+                alt.Chart(alt.Data(values=ratio_data))
+                .mark_arc(innerRadius=35)
+                .encode(theta="운동 시간:Q", color="운동 종류:N", tooltip=["운동 종류:N", "운동 시간:Q"])
+                .properties(height=300, title="운동 종류별 운동 비율")
+            )
+            st.altair_chart(ratio_chart, use_container_width=True)
+    else:
+        st.markdown(f"### {selected_exercise} 통계")
+
+    st.markdown("### 오늘 · 주간 · 월간 현황")
+    period_cols = st.columns(3)
+    for column, (label, data) in zip(
+        period_cols,
+        [("오늘", summary["today"]), ("최근 7일", summary["week"]), ("이번 달", summary["month"])],
+    ):
+        with column:
+            st.markdown(f"**{label}**")
+            if selected_exercise in WALK_EXERCISES:
+                st.metric("걸음 수", f"{data['steps']:,}걸음")
+                st.metric("거리", f"{data['distance_km']:.2f}km")
+            elif selected_exercise == HOLD_EXERCISE:
+                st.metric("유지 시간", f"{data['hold_seconds']:.0f}초")
+            elif selected_exercise != "통합":
+                st.metric("운동 횟수", f"{data['repetitions']:,}회")
+            st.metric("운동 시간", f"{data['duration_minutes']:.1f}분")
+            st.metric("소모 칼로리", f"{data['calories']:.1f}kcal")
+            st.metric("목표 달성률", f"{data['avg_goal_rate']:.1f}%")
+
+    trend = daily_trend(records)
+    if trend:
+        st.markdown("### 날짜별 변화 추이")
+        count_title = "걸음 수" if selected_exercise in WALK_EXERCISES else "운동량"
+        charts = [
+            alt.Chart(alt.Data(values=trend)).mark_line(point=True).encode(
+                x=alt.X("date:N", title="날짜"),
+                y=alt.Y("count:Q", title=count_title),
+                tooltip=["date:N", "count:Q"],
+            ).properties(height=250, title=f"{count_title} 변화"),
+            alt.Chart(alt.Data(values=trend)).mark_line(point=True, color="#f08c46").encode(
+                x=alt.X("date:N", title="날짜"),
+                y=alt.Y("minutes:Q", title="분"),
+                tooltip=["date:N", "minutes:Q"],
+            ).properties(height=250, title="운동 시간 변화"),
+            alt.Chart(alt.Data(values=trend)).mark_line(point=True, color="#1f9d55").encode(
+                x=alt.X("date:N", title="날짜"),
+                y=alt.Y("goal_rate:Q", title="%"),
+                tooltip=["date:N", "goal_rate:Q"],
+            ).properties(height=250, title="목표 달성률 변화"),
+        ]
+        for chart in charts:
+            st.altair_chart(chart, use_container_width=True)
+    else:
+        st.info("아직 운동 기록이 없습니다.")
+
+    st.markdown("### 날짜별 운동 기록")
+    for record in records[:50]:
+        if record["exercise_name"] in WALK_EXERCISES:
+            amount = f"{record['steps']:,}걸음 / {record['distance_km']:.2f}km"
+        elif record["exercise_name"] == HOLD_EXERCISE:
+            amount = f"{record['hold_seconds']:.0f}초 유지"
+        else:
+            amount = f"{record['repetitions']}회 / {record['sets']}세트"
+        accuracy = "분석 불가" if record.get("posture_accuracy") is None else f"{record['posture_accuracy']:.1f}%"
+        st.markdown(
+            f"- **{record['recorded_at']} · {record['exercise_name']}** — "
+            f"{amount} · {record['duration_seconds'] / 60:.1f}분 · "
+            f"{record['calories']:.1f}kcal · 자세 {accuracy} · 목표 {record['goal_rate']:.1f}%"
+        )
+    if not records:
+        st.info("기록 추가 또는 카메라/추천 운동 수행 후 기록이 여기에 표시됩니다.")
 
 
 def render_lifestyle() -> None:
@@ -1337,6 +1611,95 @@ def render_settings() -> None:
 
     st.markdown("### 현재 설정")
     st.json(st.session_state.settings)
+
+    st.markdown("---")
+    st.markdown("### 🧹 운동 및 자세 기록 초기화")
+    st.caption("카메라/앱 설정, 운동 종류, 운동 목표는 유지하고 실제 저장된 기록만 삭제합니다.")
+    st.warning(
+        "스쿼트, 보행, 자세 분석, 개인 운동 수행, 건강 통계, 일일 목표 달성 기록, "
+        "추천 운동 이력을 삭제합니다."
+    )
+    reset_summary = st.session_state.pop("records_reset_summary", None)
+    if reset_summary is not None:
+        deleted_total = sum(int(value) for value in reset_summary.values())
+        st.success(f"전체 기록 초기화가 완료되었습니다. 삭제된 기록: {deleted_total}건")
+    if st.button(
+        "🗑️ 전체 기록 초기화",
+        key="open_all_records_reset",
+        use_container_width=True,
+        type="primary",
+    ):
+        st.session_state["reset_confirmation_open"] = True
+
+    if st.session_state.get("reset_confirmation_open", False):
+        render_record_reset_confirmation()
+
+
+def _reset_runtime_activity_state() -> None:
+    """Clear activity-derived session state while retaining settings and goals."""
+    st.session_state["workout_running"] = False
+    st.session_state["workout_paused"] = False
+    st.session_state["workout_seconds"] = 0.0
+    st.session_state["workout_started_ts"] = None
+    st.session_state["workout_history"] = []
+    st.session_state["today_count"] = 0
+    st.session_state["goal_rate"] = 0
+
+    st.session_state["walk_running"] = False
+    st.session_state["walk_paused"] = False
+    st.session_state["walk_seconds"] = 0.0
+    st.session_state["walk_started_ts"] = None
+    st.session_state["walk_history"] = []
+    st.session_state["today_steps"] = 0
+
+    st.session_state["latest_posture_analysis"] = None
+    st.session_state["recommendation_posture_source"] = None
+    st.session_state["posture_video_processor"] = None
+    st.session_state["posture_processor_config"] = ""
+    st.session_state["current_recommendations"] = []
+    st.session_state["show_recommendations"] = False
+    st.session_state["selected_exercise"] = None
+
+    if "squat_analyzer" in st.session_state:
+        st.session_state["squat_analyzer"].reset()
+    if "walk_analyzer" in st.session_state:
+        st.session_state["walk_analyzer"].reset()
+    user_profile = st.session_state.get("user_profile")
+    if user_profile is not None:
+        user_profile.recent_performance = {}
+
+
+@st.dialog("전체 기록 초기화 확인", width="large")
+def render_record_reset_confirmation() -> None:
+    st.error("정말 모든 운동 및 자세 기록을 삭제하시겠습니까?")
+    st.write("삭제되는 데이터")
+    st.markdown(
+        """
+        - 스쿼트 기록과 날짜별 운동 추이
+        - 보행 기록과 날짜별 걸음 추이
+        - 자세 분석 결과, 정확도, 비교 이력
+        - 개인 운동 수행 기록과 건강 통계
+        - 일일 운동/보행 목표 달성 기록
+        - 자세 분석 기반 추천 운동 이력
+        """
+    )
+    st.success("유지되는 데이터: 사용자 설정, 운동 종류, 운동 목표, 유튜브 영상 캐시")
+
+    confirm_col, cancel_col = st.columns(2)
+    with confirm_col:
+        if st.button("✅ 확인하고 모두 삭제", key="confirm_reset_records", use_container_width=True, type="primary"):
+            try:
+                deleted = reset_all_activity_records(DB_PATH)
+                _reset_runtime_activity_state()
+                st.session_state["reset_confirmation_open"] = False
+                st.session_state["records_reset_summary"] = deleted
+                st.rerun()
+            except Exception as error:
+                st.error(f"전체 기록 초기화에 실패했습니다. 데이터베이스 상태는 롤백되었습니다. 원인: {error}")
+    with cancel_col:
+        if st.button("취소", key="cancel_reset_records", use_container_width=True):
+            st.session_state["reset_confirmation_open"] = False
+            st.rerun()
 
 
 def render_goal_management() -> None:
@@ -1674,7 +2037,7 @@ def render_integrated_report() -> None:
 if selected == "🏠 홈 대시보드":
     render_home_dashboard()
 elif selected == "🎥 AI 카메라 자세 분석":
-    render_posture_analysis()
+    render_posture_analysis(model_path=MODEL_PATH)
 elif selected == "🤖 AI 맞춤 운동 추천":
     render_workout_recommendations()
 elif selected == "📚 운동 종류별 탐색":

@@ -7,6 +7,32 @@ from typing import List, Dict, Any, Optional, Tuple
 DB_PATH = Path(__file__).with_name("workout_history.db")
 
 
+def _safe_float(value: Any, default: float = 0.0) -> float:
+    try:
+        if value is None or isinstance(value, bool):
+            return default
+        text = str(value).strip()
+        if not text:
+            return default
+        return float(text)
+    except (TypeError, ValueError, OverflowError):
+        return default
+
+
+def _safe_int(value: Any, default: int = 0) -> int:
+    return int(_safe_float(value, float(default)))
+
+
+def _row_value(row, index: int, default: Any = None) -> Any:
+    try:
+        if row is None or index >= len(row):
+            return default
+        value = row[index]
+        return default if value is None else value
+    except (TypeError, IndexError):
+        return default
+
+
 class Analytics:
     """운동 및 보행 데이터의 통합 분석을 제공하는 클래스입니다."""
 
@@ -30,23 +56,23 @@ class Analytics:
             c.execute(
                 """SELECT SUM(total_count), SUM(workout_seconds)
                    FROM workout_records
-                   WHERE workout_date = ?""",
+                   WHERE DATE(workout_date) = ?""",
                 (today,)
             )
             squat_result = c.fetchone()
-            squat_count = int(squat_result[0]) if squat_result[0] else 0
-            squat_seconds = float(squat_result[1]) if squat_result[1] else 0.0
+            squat_count = _safe_int(_row_value(squat_result, 0))
+            squat_seconds = _safe_float(_row_value(squat_result, 1))
 
             # 보행 데이터
             c.execute(
                 """SELECT SUM(total_steps), SUM(duration_seconds)
                    FROM walk_records
-                   WHERE walk_date = ?""",
+                   WHERE DATE(walk_date) = ?""",
                 (today,)
             )
             walk_result = c.fetchone()
-            walk_steps = int(walk_result[0]) if walk_result[0] else 0
-            walk_seconds = float(walk_result[1]) if walk_result[1] else 0.0
+            walk_steps = _safe_int(_row_value(walk_result, 0))
+            walk_seconds = _safe_float(_row_value(walk_result, 1))
 
             return {
                 "date": today,
@@ -95,7 +121,7 @@ class Analytics:
                      MIN(total_count) as min_count,
                      AVG(avg_posture_accuracy) as avg_accuracy
                    FROM workout_records
-                   WHERE workout_date >= ? AND workout_date <= ?""",
+                   WHERE DATE(workout_date) >= ? AND DATE(workout_date) <= ?""",
                 (start_str, end_str)
             )
             squat = c.fetchone()
@@ -112,7 +138,7 @@ class Analytics:
                      AVG(cadence) as avg_cadence,
                      AVG(avg_posture_accuracy) as avg_accuracy
                    FROM walk_records
-                   WHERE walk_date >= ? AND walk_date <= ?""",
+                   WHERE DATE(walk_date) >= ? AND DATE(walk_date) <= ?""",
                 (start_str, end_str)
             )
             walk = c.fetchone()
@@ -122,23 +148,23 @@ class Analytics:
                 "start_date": start_str,
                 "end_date": end_str,
                 "squat": {
-                    "workout_days": int(squat[0]) if squat[0] else 0,
-                    "total_count": int(squat[1]) if squat[1] else 0,
-                    "total_seconds": float(squat[2]) if squat[2] else 0.0,
-                    "avg_count": float(squat[3]) if squat[3] else 0.0,
-                    "max_count": int(squat[4]) if squat[4] else 0,
-                    "min_count": int(squat[5]) if squat[5] else 0,
-                    "avg_accuracy": float(squat[6]) if squat[6] else 0.0,
+                    "workout_days": _safe_int(_row_value(squat, 0)),
+                    "total_count": _safe_int(_row_value(squat, 1)),
+                    "total_seconds": _safe_float(_row_value(squat, 2)),
+                    "avg_count": _safe_float(_row_value(squat, 3)),
+                    "max_count": _safe_int(_row_value(squat, 4)),
+                    "min_count": _safe_int(_row_value(squat, 5)),
+                    "avg_accuracy": _safe_float(_row_value(squat, 6)),
                 },
                 "walk": {
-                    "walk_days": int(walk[0]) if walk[0] else 0,
-                    "total_steps": int(walk[1]) if walk[1] else 0,
-                    "total_seconds": float(walk[2]) if walk[2] else 0.0,
-                    "avg_steps": float(walk[3]) if walk[3] else 0.0,
-                    "max_steps": int(walk[4]) if walk[4] else 0,
-                    "min_steps": int(walk[5]) if walk[5] else 0,
-                    "avg_cadence": float(walk[6]) if walk[6] else 0.0,
-                    "avg_accuracy": float(walk[7]) if walk[7] else 0.0,
+                    "walk_days": _safe_int(_row_value(walk, 0)),
+                    "total_steps": _safe_int(_row_value(walk, 1)),
+                    "total_seconds": _safe_float(_row_value(walk, 2)),
+                    "avg_steps": _safe_float(_row_value(walk, 3)),
+                    "max_steps": _safe_int(_row_value(walk, 4)),
+                    "min_steps": _safe_int(_row_value(walk, 5)),
+                    "avg_cadence": _safe_float(_row_value(walk, 6)),
+                    "avg_accuracy": _safe_float(_row_value(walk, 7)),
                 },
             }
         finally:
@@ -205,21 +231,21 @@ class Analytics:
             return {
                 "period": month_label,
                 "squat": {
-                    "workout_days": int(squat[0]) if squat and squat[0] else 0,
-                    "total_count": int(squat[1]) if squat and squat[1] else 0,
-                    "total_seconds": float(squat[2]) if squat and squat[2] else 0.0,
-                    "avg_count": float(squat[3]) if squat and squat[3] else 0.0,
-                    "max_count": int(squat[4]) if squat and squat[4] else 0,
-                    "avg_accuracy": float(squat[5]) if squat and squat[5] else 0.0,
+                    "workout_days": _safe_int(_row_value(squat, 0)),
+                    "total_count": _safe_int(_row_value(squat, 1)),
+                    "total_seconds": _safe_float(_row_value(squat, 2)),
+                    "avg_count": _safe_float(_row_value(squat, 3)),
+                    "max_count": _safe_int(_row_value(squat, 4)),
+                    "avg_accuracy": _safe_float(_row_value(squat, 5)),
                 },
                 "walk": {
-                    "walk_days": int(walk[0]) if walk and walk[0] else 0,
-                    "total_steps": int(walk[1]) if walk and walk[1] else 0,
-                    "total_seconds": float(walk[2]) if walk and walk[2] else 0.0,
-                    "avg_steps": float(walk[3]) if walk and walk[3] else 0.0,
-                    "max_steps": int(walk[4]) if walk and walk[4] else 0,
-                    "avg_cadence": float(walk[6]) if walk and len(walk) > 6 else 0.0,
-                    "avg_accuracy": float(walk[6] if len(walk) > 6 else walk[5]) if walk else 0.0,
+                    "walk_days": _safe_int(_row_value(walk, 0)),
+                    "total_steps": _safe_int(_row_value(walk, 1)),
+                    "total_seconds": _safe_float(_row_value(walk, 2)),
+                    "avg_steps": _safe_float(_row_value(walk, 3)),
+                    "max_steps": _safe_int(_row_value(walk, 4)),
+                    "avg_cadence": _safe_float(_row_value(walk, 5)),
+                    "avg_accuracy": _safe_float(_row_value(walk, 6)),
                 },
             }
         finally:
@@ -255,9 +281,9 @@ class Analytics:
                 for row in c.fetchall():
                     results.append({
                         "date": row[0],
-                        "count": int(row[1]),
-                        "seconds": float(row[2]),
-                        "accuracy": float(row[3]),
+                        "count": _safe_int(_row_value(row, 1)),
+                        "seconds": _safe_float(_row_value(row, 2)),
+                        "accuracy": _safe_float(_row_value(row, 3)),
                     })
             else:  # walk
                 c.execute(
@@ -271,10 +297,10 @@ class Analytics:
                 for row in c.fetchall():
                     results.append({
                         "date": row[0],
-                        "steps": int(row[1]),
-                        "seconds": float(row[2]),
-                        "cadence": float(row[3]),
-                        "accuracy": float(row[4]),
+                        "steps": _safe_int(_row_value(row, 1)),
+                        "seconds": _safe_float(_row_value(row, 2)),
+                        "cadence": _safe_float(_row_value(row, 3)),
+                        "accuracy": _safe_float(_row_value(row, 4)),
                     })
 
             return list(reversed(results))  # 오래된 것부터
@@ -318,12 +344,12 @@ class Analytics:
                          SUM(workout_seconds) as total_seconds,
                          AVG(total_count) as avg_count
                        FROM workout_records
-                       WHERE workout_date >= ? AND workout_date <= ?""",
+                       WHERE DATE(workout_date) >= ? AND DATE(workout_date) <= ?""",
                     (start_str, end_str)
                 )
                 prev = c.fetchone()
                 current_data = current["squat"]
-                prev_total = int(prev[1]) if prev and prev[1] else 0
+                prev_total = _safe_int(_row_value(prev, 1))
                 current_total = current_data["total_count"]
             else:  # walk
                 c.execute(
@@ -333,12 +359,12 @@ class Analytics:
                          SUM(duration_seconds) as total_seconds,
                          AVG(total_steps) as avg_steps
                        FROM walk_records
-                       WHERE walk_date >= ? AND walk_date <= ?""",
+                       WHERE DATE(walk_date) >= ? AND DATE(walk_date) <= ?""",
                     (start_str, end_str)
                 )
                 prev = c.fetchone()
                 current_data = current["walk"]
-                prev_total = int(prev[1]) if prev and prev[1] else 0
+                prev_total = _safe_int(_row_value(prev, 1))
                 current_total = current_data["total_steps"]
 
             # 증감률 계산
@@ -388,9 +414,9 @@ class Analytics:
                     return {
                         "activity_type": "squat",
                         "date": result[0],
-                        "count": int(result[1]),
-                        "seconds": float(result[2]),
-                        "accuracy": float(result[3]),
+                        "count": _safe_int(_row_value(result, 1)),
+                        "seconds": _safe_float(_row_value(result, 2)),
+                        "accuracy": _safe_float(_row_value(result, 3)),
                     }
             else:  # walk
                 c.execute(
@@ -404,10 +430,10 @@ class Analytics:
                     return {
                         "activity_type": "walk",
                         "date": result[0],
-                        "steps": int(result[1]),
-                        "seconds": float(result[2]),
-                        "cadence": float(result[3]),
-                        "accuracy": float(result[4]),
+                        "steps": _safe_int(_row_value(result, 1)),
+                        "seconds": _safe_float(_row_value(result, 2)),
+                        "cadence": _safe_float(_row_value(result, 3)),
+                        "accuracy": _safe_float(_row_value(result, 4)),
                     }
             return None
         finally:

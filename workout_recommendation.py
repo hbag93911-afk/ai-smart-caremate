@@ -82,6 +82,17 @@ class ExerciseLibrary:
             precautions="무릎으로 한 후 점진적으로 발끝으로 이동하세요.",
             video_keywords=["팔굽혀펴기", "push-ups", "pushup"]
         ),
+        "풀업": Exercise(
+            name="풀업",
+            category="상체",
+            description="매달려 몸을 끌어올리는 등과 팔 중심의 근력 운동입니다.",
+            benefits="등, 팔, 어깨와 코어 근력 강화.",
+            difficulty="고급자",
+            duration_range="5-15분",
+            target_areas=["등", "팔", "어깨"],
+            precautions="안전한 철봉을 사용하고 어깨에 통증이 있으면 중단하세요.",
+            video_keywords=["풀업", "pull up", "턱걸이"]
+        ),
         "플랭크": Exercise(
             name="플랭크",
             category="코어",
@@ -249,6 +260,7 @@ class WorkoutRecommender:
         profile: UserProfile,
         squat_performance: Optional[Dict[str, Any]] = None,
         walk_performance: Optional[Dict[str, Any]] = None,
+        posture_performance: Optional[Dict[str, Any]] = None,
         limit: int = 5
     ) -> List[Dict[str, Any]]:
         """
@@ -267,7 +279,7 @@ class WorkoutRecommender:
 
         # 현재 운동 능력 분석
         fitness_assessment = self._assess_fitness_from_performance(
-            squat_performance, walk_performance
+            squat_performance, walk_performance, posture_performance
         )
 
         # 체력 수준에 맞는 운동 필터링
@@ -290,6 +302,10 @@ class WorkoutRecommender:
                 "duration": exercise.duration_range,
                 "benefits": exercise.benefits,
                 "tips": self._generate_tips(exercise, profile),
+                "sets": self._suggest_sets(profile, exercise),
+                "repetitions": self._suggest_repetitions(profile, exercise),
+                "minutes": self._suggest_minutes(profile, exercise),
+                "sequence": self._suggest_sequence(exercise),
             }
             recommendations.append(recommendation)
 
@@ -346,7 +362,8 @@ class WorkoutRecommender:
     def _assess_fitness_from_performance(
         self,
         squat_performance: Optional[Dict[str, Any]],
-        walk_performance: Optional[Dict[str, Any]]
+        walk_performance: Optional[Dict[str, Any]],
+        posture_performance: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """운동 성능으로부터 체력을 평가합니다."""
         assessment = {
@@ -378,6 +395,20 @@ class WorkoutRecommender:
                 assessment["cardio_fitness"] = "보통"
             else:
                 assessment["cardio_fitness"] = "좋음"
+
+        if posture_performance:
+            issues = [str(issue) for issue in posture_performance.get("issues", [])]
+            issue_text = " ".join(issues)
+            if "어깨" in issue_text or float(posture_performance.get("trunk_alignment") or 0) > 25:
+                assessment["weakness_areas"].extend(["상체 정렬", "코어 안정성"])
+            if "골반" in issue_text or "무릎" in issue_text:
+                assessment["weakness_areas"].extend(["하체 균형", "하지 안정성"])
+            knee_angle = posture_performance.get("knee_angle")
+            if knee_angle is not None and float(knee_angle) > 150:
+                assessment["weakness_areas"].append("가동성")
+            assessment["posture_confidence"] = float(posture_performance.get("confidence_percent", 0))
+            assessment["posture_issues"] = issues
+            assessment["posture_available"] = bool(posture_performance.get("available"))
 
         return assessment
 
@@ -452,6 +483,18 @@ class WorkoutRecommender:
             if "체중 관리" in goals:
                 if exercise.category in ["유산소", "종합"]:
                     score += 2
+            if "자세 개선" in goals and exercise.category in ["코어", "유연성", "균형"]:
+                score += 4
+            if "균형 감각 향상" in goals and exercise.category == "균형":
+                score += 4
+            if "기초 체력 향상" in goals and exercise.category in ["유산소", "종합"]:
+                score += 4
+            if "전신 건강 관리" in goals and exercise.category in ["종합", "유산소"]:
+                score += 3
+            if "근력 강화" in goals and exercise.category in ["상체", "하체", "근력", "코어"]:
+                score += 4
+            if "유연성 향상" in goals and exercise.category == "유연성":
+                score += 4
 
             # 약점 보완
             if "하체 근력" in fitness_assessment.get("weakness_areas", []):
@@ -460,6 +503,15 @@ class WorkoutRecommender:
             if "심폐 지구력" in fitness_assessment.get("weakness_areas", []):
                 if exercise.category == "유산소":
                     score += 2
+            if any(area in fitness_assessment.get("weakness_areas", []) for area in ["상체 정렬", "코어 안정성"]):
+                if exercise.category in ["코어", "유연성"]:
+                    score += 4
+            if any(area in fitness_assessment.get("weakness_areas", []) for area in ["하체 균형", "하지 안정성"]):
+                if exercise.category in ["균형", "하체"]:
+                    score += 4
+            if "가동성" in fitness_assessment.get("weakness_areas", []):
+                if exercise.category == "유연성":
+                    score += 4
 
             # 운동 다양성 (최근에 한 운동을 덜 추천)
             score += 1
@@ -501,6 +553,11 @@ class WorkoutRecommender:
         if "심폐 지구력" in fitness_assessment.get("weakness_areas", []):
             if exercise.category == "유산소":
                 reasons.append("약점 보완")
+        posture_areas = set(fitness_assessment.get("weakness_areas", []))
+        if exercise.category in ["코어", "유연성"] and posture_areas.intersection(["상체 정렬", "코어 안정성"]):
+            reasons.append("카메라 분석에서 발견된 상체 정렬 보완")
+        if exercise.category in ["균형", "하체"] and posture_areas.intersection(["하체 균형", "하지 안정성"]):
+            reasons.append("좌우 하체 균형 보완")
 
         return ", ".join(reasons) if reasons else "건강한 생활 유지"
 
@@ -525,44 +582,118 @@ class WorkoutRecommender:
 
         return tips
 
+    @staticmethod
+    def _suggest_sets(profile: UserProfile, exercise: Exercise) -> int:
+        if profile.fitness_level == "고급자":
+            return 4
+        if profile.fitness_level == "중급자":
+            return 3
+        return 2
+
+    @staticmethod
+    def _suggest_repetitions(profile: UserProfile, exercise: Exercise) -> str:
+        if exercise.category in ["유산소", "유연성", "균형", "종합"]:
+            return f"{exercise.duration_range} 동안"
+        repetitions = 12 if profile.fitness_level != "고급자" else 15
+        return f"{repetitions}회"
+
+    @staticmethod
+    def _suggest_minutes(profile: UserProfile, exercise: Exercise) -> int:
+        range_text = exercise.duration_range.replace("분", "")
+        try:
+            parts = [int(value) for value in range_text.split("-")]
+        except ValueError:
+            parts = [10]
+        target = max(5, min(profile.available_time_minutes, max(parts)))
+        return target
+
+    @staticmethod
+    def _suggest_sequence(exercise: Exercise) -> List[str]:
+        return [
+            "가벼운 준비운동과 관절 풀기 3분",
+            f"{exercise.name} 기본 자세 확인",
+            f"{exercise.description}",
+            "세트 사이 30~60초 휴식",
+            "통증 없이 마무리 스트레칭",
+        ]
+
+
+def init_recommendation_table() -> None:
+    """Create and migrate the recommendation history table."""
+    with sqlite3.connect(str(DB_PATH)) as connection:
+        _ensure_recommendation_table(connection)
+        connection.commit()
+
+
+def _ensure_recommendation_table(connection: sqlite3.Connection) -> None:
+    connection.execute(
+        """CREATE TABLE IF NOT EXISTS exercise_recommendations (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id TEXT NOT NULL,
+            recommendation_date TEXT NOT NULL,
+            exercise_type TEXT NOT NULL,
+            reason TEXT,
+            difficulty TEXT,
+            duration_minutes INTEGER,
+            source_posture_id INTEGER
+        )"""
+    )
+    columns = {
+        row[1]
+        for row in connection.execute("PRAGMA table_info(exercise_recommendations)").fetchall()
+    }
+    if "source_posture_id" not in columns:
+        connection.execute("ALTER TABLE exercise_recommendations ADD COLUMN source_posture_id INTEGER")
+
 
 def save_recommendation_to_db(
     exercise_name: str,
     reason: str,
     difficulty: str,
-    duration_minutes: int
+    duration_minutes: int,
+    user_id: str = "default",
+    source_posture_id: Optional[int] = None,
 ) -> None:
     """추천한 운동을 데이터베이스에 저장합니다."""
     conn = sqlite3.connect(str(DB_PATH))
     c = conn.cursor()
 
     try:
+        _ensure_recommendation_table(conn)
         c.execute(
             """INSERT INTO exercise_recommendations 
-               (user_id, recommendation_date, exercise_type, reason, difficulty, duration_minutes)
-               VALUES (?, ?, ?, ?, ?, ?)""",
-            ("default", datetime.now().strftime("%Y-%m-%d"), exercise_name, reason, difficulty, duration_minutes)
+               (user_id, recommendation_date, exercise_type, reason, difficulty, duration_minutes, source_posture_id)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            (
+                user_id,
+                datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                exercise_name,
+                reason,
+                difficulty,
+                duration_minutes,
+                source_posture_id,
+            ),
         )
         conn.commit()
-    except sqlite3.OperationalError:
-        # 테이블이 없으면 무시
-        pass
+    except sqlite3.OperationalError as error:
+        raise RuntimeError(f"추천 기록을 저장하지 못했습니다: {error}") from error
     finally:
         conn.close()
 
 
-def get_recent_recommendations(limit: int = 10) -> List[Dict[str, Any]]:
+def get_recent_recommendations(limit: int = 10, user_id: str = "default") -> List[Dict[str, Any]]:
     """최근 추천 운동을 조회합니다."""
     conn = sqlite3.connect(str(DB_PATH))
     c = conn.cursor()
 
     try:
         c.execute(
-            """SELECT exercise_type, reason, difficulty, duration_minutes, recommendation_date
+            """SELECT exercise_type, reason, difficulty, duration_minutes, recommendation_date, source_posture_id
                FROM exercise_recommendations
+               WHERE user_id = ?
                ORDER BY recommendation_date DESC
                LIMIT ?""",
-            (limit,)
+            (user_id, limit)
         )
         rows = c.fetchall()
         return [
@@ -572,6 +703,7 @@ def get_recent_recommendations(limit: int = 10) -> List[Dict[str, Any]]:
                 "difficulty": row[2],
                 "duration_minutes": row[3],
                 "date": row[4],
+                "source_posture_id": row[5],
             }
             for row in rows
         ]
