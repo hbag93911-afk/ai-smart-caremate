@@ -311,6 +311,45 @@ class WorkoutRecommender:
 
         return recommendations
 
+    def get_single_best_recommendation(
+        self,
+        profile: UserProfile,
+        posture_performance: Optional[Dict[str, Any]] = None,
+        walk_performance: Optional[Dict[str, Any]] = None,
+        squat_performance: Optional[Dict[str, Any]] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """카메라 분석 결과를 반영한 단일 최종 추천 운동을 반환합니다."""
+        recommendations = self.get_recommended_exercises(
+            profile=profile,
+            squat_performance=squat_performance,
+            walk_performance=walk_performance,
+            posture_performance=posture_performance,
+            limit=max(1, len(self.library.get_all_exercises())),
+        )
+        if not recommendations:
+            return None
+
+        best = recommendations[0]
+        exercise = best["exercise"]
+        measured_features = self._extract_measured_posture_features(posture_performance)
+        data_source = "카메라 분석 기반" if posture_performance and posture_performance.get("available") else "기본 추천"
+
+        return {
+            "exercise_name": exercise.name,
+            "reason": best["reason"],
+            "analysis_features": measured_features,
+            "target": f"{best.get('minutes', 10)}분 또는 {best.get('sets', 2)}세트 × {best.get('repetitions', '10회')}",
+            "precautions": exercise.precautions,
+            "difficulty": best.get("difficulty", exercise.difficulty),
+            "data_source": data_source,
+            "recommendation": best,
+            "confidence_note": (
+                "분석 데이터가 충분해 자세 기반으로 추천했습니다."
+                if data_source == "카메라 분석 기반"
+                else "분석 데이터가 부족해 프로필 기반 기본 추천입니다."
+            ),
+        }
+
     def get_exercise_details(self, exercise_name: str) -> Optional[Dict[str, Any]]:
         """
         특정 운동의 상세 정보를 조회합니다.
@@ -406,6 +445,20 @@ class WorkoutRecommender:
             knee_angle = posture_performance.get("knee_angle")
             if knee_angle is not None and float(knee_angle) > 150:
                 assessment["weakness_areas"].append("가동성")
+
+            for item in posture_performance.get("item_results", []):
+                if not isinstance(item, dict):
+                    continue
+                status = str(item.get("status", "분석 불가"))
+                if status not in {"주의", "개선 필요"}:
+                    continue
+                key = str(item.get("key", ""))
+                if key in {"shoulder_balance", "body_lean", "forward_head_shift", "trunk_forward_tilt"}:
+                    assessment["weakness_areas"].extend(["상체 정렬", "코어 안정성"])
+                if key in {"hip_balance", "knee_balance", "ankle_balance", "pelvis_tilt", "knee_ankle_alignment"}:
+                    assessment["weakness_areas"].extend(["하체 균형", "하지 안정성"])
+
+            assessment["weakness_areas"] = list(dict.fromkeys(assessment["weakness_areas"]))
             assessment["posture_confidence"] = float(posture_performance.get("confidence_percent", 0))
             assessment["posture_issues"] = issues
             assessment["posture_available"] = bool(posture_performance.get("available"))
@@ -581,6 +634,26 @@ class WorkoutRecommender:
         tips.append(exercise.precautions)
 
         return tips
+
+    @staticmethod
+    def _extract_measured_posture_features(posture_performance: Optional[Dict[str, Any]]) -> List[str]:
+        if not posture_performance:
+            return []
+        features: List[str] = []
+        for item in posture_performance.get("item_results", []):
+            if not isinstance(item, dict):
+                continue
+            label = str(item.get("label", "")).strip()
+            status = str(item.get("status", "분석 불가")).strip()
+            value = item.get("value")
+            unit = str(item.get("unit", "")).strip()
+            if not label:
+                continue
+            if value is None:
+                features.append(f"{label}: 측정되지 않음")
+            else:
+                features.append(f"{label}: {status} ({float(value):.1f}{unit})")
+        return features
 
     @staticmethod
     def _suggest_sets(profile: UserProfile, exercise: Exercise) -> int:

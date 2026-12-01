@@ -21,8 +21,7 @@ from posture_analysis import (
     save_personal_exercise_session,
     save_posture_analysis,
 )
-from exercise_records import EXERCISES, save_exercise_record
-from squat_analysis import SquatAnalyzer
+from exercise_records import EXERCISES
 from workout_recommendation import save_recommendation_to_db
 from urllib.parse import quote_plus
 
@@ -50,24 +49,22 @@ class PostureVideoProcessor:
     def __init__(
         self,
         detector: PoseDetector,
-        squat_analyzer: SquatAnalyzer,
-        analysis_type: str,
-        view_angle: str,
+        posture_mode: str,
     ) -> None:
         self.detector = detector
-        self.squat_analyzer = squat_analyzer
-        self.analysis_type = analysis_type
-        self.view_angle = view_angle
+        self.analysis_type = posture_mode
+        self.view_angle = "기본"
         self.analysis_accumulator = PostureAnalysisAccumulator()
         self._lock = threading.Lock()
         self._latest_snapshot: Dict[str, Any] = {
             "detected": False,
             "status": "관절 인식 대기",
-            "squat_count": int(self.squat_analyzer.squat_count),
-            "knee_angle": None,
-            "trunk_tilt_deg": None,
-            "depth_level": "대기",
             "view_tip": "",
+            "confidence_percent": 0.0,
+            "upper_status": "분석 불가",
+            "lower_status": "분석 불가",
+            "balance_status": "분석 불가",
+            "asymmetry_status": "분석 불가",
             "error": "",
             "frame_count": 0,
             "last_frame_timestamp": None,
@@ -88,11 +85,12 @@ class PostureVideoProcessor:
             snapshot: Dict[str, Any] = {
                 "detected": bool(detected),
                 "status": "관절 인식 대기",
-                "squat_count": int(self.squat_analyzer.squat_count),
-                "knee_angle": None,
-                "trunk_tilt_deg": None,
-                "depth_level": "대기",
                 "view_tip": "",
+                "confidence_percent": 0.0,
+                "upper_status": "분석 불가",
+                "lower_status": "분석 불가",
+                "balance_status": "분석 불가",
+                "asymmetry_status": "분석 불가",
                 "error": "",
                 "frame_count": 1,
                 "last_frame_timestamp": received_at,
@@ -105,22 +103,26 @@ class PostureVideoProcessor:
             if detected:
                 live_posture = analyze_joint_frame(joints, self.analysis_type, self.view_angle)
                 self.analysis_accumulator.add(live_posture)
-                result = self.squat_analyzer.update(joints, timestamp_ms, True)
-                status, view_tip = self._build_status(result)
+                status, view_tip = self._build_status(live_posture)
                 snapshot.update(
                     {
                         "status": status,
-                        "squat_count": int(result.get("count", self.squat_analyzer.squat_count)),
-                        "knee_angle": result.get("angle"),
-                        "trunk_tilt_deg": result.get("trunk_tilt_deg"),
-                        "depth_level": str(result.get("depth_level", "대기")),
                         "view_tip": view_tip,
+                        "confidence_percent": round(float(live_posture.get("confidence", 0.0)) * 100.0, 1),
+                        "upper_status": str(live_posture.get("upper_status", "분석 불가")),
+                        "lower_status": str(live_posture.get("lower_status", "분석 불가")),
+                        "balance_status": str(live_posture.get("balance_status", "분석 불가")),
+                        "asymmetry_status": str(live_posture.get("asymmetry_status", "분석 불가")),
                         "live_posture": live_posture,
                     }
                 )
-                self._draw_overlay(annotated, status, int(snapshot["squat_count"]))
+                self._draw_overlay(
+                    annotated,
+                    status,
+                    f"상체 {snapshot['upper_status']} · 하체 {snapshot['lower_status']}",
+                )
             else:
-                self._draw_overlay(annotated, "사람이 화면 안에 보이도록 위치를 조정해 주세요.", int(snapshot["squat_count"]))
+                self._draw_overlay(annotated, "사람이 화면 안에 보이도록 위치를 조정해 주세요.", "")
 
             with self._lock:
                 snapshot["frame_count"] = int(self._latest_snapshot.get("frame_count", 0)) + 1
@@ -152,31 +154,25 @@ class PostureVideoProcessor:
                 )
             return av.VideoFrame.from_ndarray(error_frame, format="bgr24")
 
-    def _build_status(self, squat_result: Dict[str, Any]) -> tuple:
-        knee_angle = squat_result.get("angle")
-        trunk_tilt = squat_result.get("trunk_tilt_deg")
-        posture_status = str(squat_result.get("posture_status", "대기"))
-        depth_level = str(squat_result.get("depth_level", "대기"))
+    def _build_status(self, posture_metrics: Dict[str, Any]) -> tuple:
+        upper_status = str(posture_metrics.get("upper_status", "분석 불가"))
+        lower_status = str(posture_metrics.get("lower_status", "분석 불가"))
+        balance_status = str(posture_metrics.get("balance_status", "분석 불가"))
+        asymmetry_status = str(posture_metrics.get("asymmetry_status", "분석 불가"))
+        status = (
+            f"{self.analysis_type} | "
+            f"상체 {upper_status} | 하체 {lower_status} | "
+            f"균형 {balance_status} | 비대칭 {asymmetry_status}"
+        )
 
-        if self.analysis_type == "상체 자세":
-            trunk_text = "-" if trunk_tilt is None else f"{float(trunk_tilt):.1f}°"
-            status = f"상체 분석({self.view_angle}) | 상체 기울기 {trunk_text} | {posture_status}"
-        elif self.analysis_type == "하체 자세":
-            knee_text = "-" if knee_angle is None else f"{float(knee_angle):.1f}°"
-            status = f"하체 분석({self.view_angle}) | 무릎 각도 {knee_text} | 깊이 {depth_level}"
+        if self.analysis_type == "앉아 있는 자세 분석":
+            tip = "앉은 자세 촬영: 어깨·골반이 모두 보이도록 허리를 펴고 정면을 바라봐 주세요."
         else:
-            knee_text = "-" if knee_angle is None else f"{float(knee_angle):.1f}°"
-            trunk_text = "-" if trunk_tilt is None else f"{float(trunk_tilt):.1f}°"
-            status = f"전신 분석({self.view_angle}) | 무릎 {knee_text} | 상체 {trunk_text} | {posture_status}"
-
-        if self.view_angle == "측면":
-            tip = "측면 촬영: 한쪽 어깨-엉덩이-무릎-발목 라인이 보이도록 서 주세요."
-        else:
-            tip = "정면 촬영: 양쪽 어깨·엉덩이·무릎이 화면 안에 모두 보이도록 서 주세요."
+            tip = "서 있는 자세 촬영: 머리부터 발끝까지 화면에 보이도록 1~2m 거리에서 서 주세요."
         return status, tip
 
     @staticmethod
-    def _draw_overlay(frame_bgr, status: str, squat_count: int) -> None:
+    def _draw_overlay(frame_bgr, status: str, detail: str) -> None:
         if not CV2_AVAILABLE:
             return
         cv2.rectangle(frame_bgr, (10, 10), (frame_bgr.shape[1] - 10, 86), (0, 0, 0), -1)
@@ -190,16 +186,17 @@ class PostureVideoProcessor:
             2,
             cv2.LINE_AA,
         )
-        cv2.putText(
-            frame_bgr,
-            f"Squat Count: {squat_count}",
-            (16, 74),
-            cv2.FONT_HERSHEY_SIMPLEX,
-            0.62,
-            (0, 255, 255),
-            2,
-            cv2.LINE_AA,
-        )
+        if detail:
+            cv2.putText(
+                frame_bgr,
+                detail[:90],
+                (16, 74),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.62,
+                (0, 255, 255),
+                2,
+                cv2.LINE_AA,
+            )
 
     def get_latest_snapshot(self) -> Dict[str, Any]:
         with self._lock:
@@ -251,7 +248,7 @@ def render_posture_diagnostics(processor: PostureVideoProcessor, started_at: flo
         if latest.get("detected"):
             st.success("실제 웹캠 프레임 수신 및 관절 인식에 성공했습니다.")
         else:
-            st.info("영상 프레임은 정상 수신 중입니다. 사람의 전신이 화면 안에 보이도록 위치를 조정해 주세요.")
+            st.info("영상 프레임은 정상 수신 중입니다. 분석할 신체 부위가 화면 안에 충분히 보이도록 위치를 조정해 주세요.")
     elif playing and elapsed >= 8:
         st.error(
             "WebRTC는 재생 상태지만 영상 콜백에 프레임이 도착하지 않습니다. "
@@ -273,15 +270,13 @@ def render_posture_diagnostics(processor: PostureVideoProcessor, started_at: flo
     if latest.get("detected"):
         col_m1, col_m2, col_m3, col_m4 = st.columns(4)
         with col_m1:
-            st.metric("스쿼트 횟수", int(latest.get("squat_count", 0)))
+            st.metric("실시간 신뢰도", f"{float(latest.get('confidence_percent', 0.0)):.1f}%")
         with col_m2:
-            knee = latest.get("knee_angle")
-            st.metric("무릎 각도", "-" if knee is None else f"{float(knee):.1f}°")
+            st.metric("상체 상태", str(latest.get("upper_status", "분석 불가")))
         with col_m3:
-            trunk = latest.get("trunk_tilt_deg")
-            st.metric("상체 기울기", "-" if trunk is None else f"{float(trunk):.1f}°")
+            st.metric("하체 상태", str(latest.get("lower_status", "분석 불가")))
         with col_m4:
-            st.metric("깊이", str(latest.get("depth_level", "대기")))
+            st.metric("좌우 비대칭", str(latest.get("asymmetry_status", "분석 불가")))
 
         st.info(str(latest.get("status", "분석 중")))
         tip = str(latest.get("view_tip", "")).strip()
@@ -303,24 +298,40 @@ def render_posture_report(report: Dict[str, Any]) -> None:
     with metric_cols[2]:
         st.metric("유효 샘플", int(report.get("sample_count", 0)))
     with metric_cols[3]:
-        st.metric("스쿼트 감지", f"{int(report.get('squat_count', 0))}회")
+        st.metric("좌우 비대칭", str(report.get("asymmetry_status", "분석 불가")))
 
-    st.markdown(
-        f"**촬영:** {report.get('analysis_type', '분석 불가')} / {report.get('view_angle', '분석 불가')}"
-    )
-    detail_rows = [
-        ("왼쪽 무릎 각도", report.get("left_knee_angle"), "°"),
-        ("오른쪽 무릎 각도", report.get("right_knee_angle"), "°"),
-        ("상체 기울기", report.get("trunk_tilt_deg"), "°"),
-        ("어깨 좌우 높이 차이", report.get("shoulder_balance"), "px"),
-        ("골반 좌우 높이 차이", report.get("hip_balance"), "px"),
-        ("무릎 좌우 높이 차이", report.get("knee_balance"), "px"),
-    ]
-    for label, value, unit in detail_rows:
-        if value is None:
-            st.write(f"- {label}: **분석 불가**")
-        else:
-            st.write(f"- {label}: **{float(value):.1f}{unit}**")
+    st.markdown(f"**분석한 자세:** {report.get('analysis_type', '분석 불가')}")
+    st.caption(str(report.get("summary", "")))
+
+    section_status = report.get("section_status", {})
+    section_col1, section_col2, section_col3 = st.columns(3)
+    with section_col1:
+        st.metric("전신 상태", str(section_status.get("전신", "분석 불가")))
+    with section_col2:
+        st.metric("상체 상태", str(section_status.get("상체", "분석 불가")))
+    with section_col3:
+        st.metric("하체 상태", str(section_status.get("하체", "분석 불가")))
+
+    st.markdown("#### 항목별 분석 결과")
+    item_results = report.get("item_results", [])
+    if item_results:
+        for item in item_results:
+            if not isinstance(item, dict):
+                continue
+            label = str(item.get("label", "항목"))
+            status = str(item.get("status", "분석 불가"))
+            unit = str(item.get("unit", ""))
+            value = item.get("value")
+            reason = str(item.get("reason", ""))
+            improvement = str(item.get("improvement", ""))
+            value_text = "측정되지 않음" if value is None else f"{float(value):.1f}{unit}"
+            st.write(f"- **{label}**: {status} ({value_text})")
+            if reason:
+                st.caption(f"  이유: {reason}")
+            if status in {"주의", "개선 필요"} and improvement:
+                st.caption(f"  개선 방법: {improvement}")
+    else:
+        st.info("분석 가능한 항목이 없어 결과를 표시할 수 없습니다.")
 
     issues = report.get("issues", [])
     if issues:
@@ -337,6 +348,82 @@ def render_posture_report(report: Dict[str, Any]) -> None:
             st.write(f"- {caution}")
 
 
+def _library_to_app_exercise_name(name: str) -> str:
+    return {
+        "팔 굽혀펴기": "팔 굽혀 펴기",
+        "상체 근력": "상체 근력 운동",
+        "하체 근력": "하체 근력 운동",
+    }.get(name, name)
+
+
+def render_single_posture_recommendation(user_id: str, report: Dict[str, Any]) -> None:
+    st.markdown("### 🎯 최종 추천 결과")
+    st.write(f"- **분석한 자세:** {report.get('analysis_type', '분석 불가')}")
+    if not bool(report.get("available", False)):
+        st.warning("분석 불충분: 관절 인식 데이터가 부족하여 신뢰할 수 있는 맞춤 운동 추천을 제공할 수 없습니다. 다시 촬영해 주세요.")
+        st.caption("※ 본 분석은 건강관리 참고용이며 의학적 진단이나 치료를 대신하지 않습니다.")
+        return
+
+    recommender: WorkoutRecommender = st.session_state.get("workout_recommender") or WorkoutRecommender()
+    user_profile: UserProfile = st.session_state.get("user_profile") or UserProfile()
+
+    single = recommender.get_single_best_recommendation(
+        profile=user_profile,
+        posture_performance=report,
+    )
+    if not single:
+        st.warning("추천 가능한 운동을 찾지 못했습니다. 다시 촬영 후 시도해 주세요.")
+        return
+
+    st.session_state["camera_final_recommendation"] = single
+    app_exercise_name = _library_to_app_exercise_name(str(single["exercise_name"]))
+    source_posture_id = int(report["id"]) if report.get("id") else None
+    dedup_key = f"{user_id}:{source_posture_id}:{single['exercise_name']}"
+    if st.session_state.get("last_saved_single_recommendation") != dedup_key:
+        try:
+            save_recommendation_to_db(
+                single["exercise_name"],
+                single["reason"],
+                str(single.get("difficulty", "")),
+                int(single.get("recommendation", {}).get("minutes", 10)),
+                user_id=user_id,
+                source_posture_id=source_posture_id,
+            )
+            st.session_state["last_saved_single_recommendation"] = dedup_key
+        except RuntimeError as error:
+            st.error(f"추천 기록 저장 중 오류가 발생했습니다: {error}")
+
+    st.success(f"최종 추천 운동: **{app_exercise_name}**")
+    st.write(f"- **추천 근거:** {single['reason']}")
+    st.write(f"- **추천 목표:** {single['target']}")
+    st.write(f"- **주의사항:** {single['precautions']}")
+    st.caption(single["confidence_note"])
+    st.caption("※ 본 추천은 건강관리 참고용이며 의학적 진단이나 치료를 대신하지 않습니다.")
+
+    features = single.get("analysis_features", [])
+    if features:
+        st.markdown("#### 자세 분석에서 확인된 특징")
+        for feature in features[:8]:
+            st.write(f"- {feature}")
+    elif report.get("available"):
+        st.info("측정된 항목이 부족해 특징 요약이 제한적입니다.")
+    else:
+        st.warning("촬영 데이터가 부족해 신뢰할 수 있는 자세 기반 추천을 제공하기 어렵습니다. 다시 촬영해 주세요.")
+
+    action_col1, action_col2 = st.columns(2)
+    with action_col1:
+        if st.button("🎬 추천 운동 시작", key="start_single_recommended_exercise", use_container_width=True):
+            st.session_state["selected_exercise"] = app_exercise_name
+            st.session_state["current_menu"] = "💪 실시간 AI 운동 코칭"
+            st.rerun()
+    with action_col2:
+        if st.button("🤖 AI 맞춤 운동 추천으로 이동", key="go_single_recommendation_menu", use_container_width=True):
+            st.session_state["dashboard_exercise"] = app_exercise_name
+            st.session_state["recommendation_posture_source"] = report
+            st.session_state["current_menu"] = "🤖 AI 맞춤 운동 추천"
+            st.rerun()
+
+
 def render_posture_history(user_id: str) -> List[Dict[str, Any]]:
     history = load_posture_history(user_id, limit=20)
     if not history:
@@ -344,31 +431,53 @@ def render_posture_history(user_id: str) -> List[Dict[str, Any]]:
         return []
 
     st.markdown("### 📈 개인 자세 변화")
+    status_score_map = {"정상": 100.0, "주의": 70.0, "개선 필요": 40.0, "분석 불가": 0.0}
     chart_rows = [
         {
             "분석일": item["analysis_date"][:16],
             "신뢰도": float(item["report"].get("confidence_percent", 0)),
+            "자세 점수": status_score_map.get(str(item["report"].get("overall_result", "분석 불가")), 0.0),
         }
         for item in reversed(history)
         if item["report"].get("confidence_percent") is not None
     ]
     if chart_rows:
-        st.line_chart(chart_rows, x="분석일", y="신뢰도", height=240)
+        st.line_chart(chart_rows, x="분석일", y=["신뢰도", "자세 점수"], height=240)
 
     with st.expander("이전 자세 분석 기록", expanded=False):
         for item in history:
-            st.markdown(f"**{item['analysis_date']} · {item['analysis_type']} · {item['view_angle']}**")
+            st.markdown(f"**{item['analysis_date']} · {item['analysis_type']}**")
             st.write(
                 f"- 결과: {item['report'].get('overall_result', '분석 불가')} / "
                 f"신뢰도: {float(item['report'].get('confidence_percent', 0)):.1f}%"
             )
 
-    if len(history) >= 2:
-        st.markdown("#### 최근 분석 비교")
-        latest_report = history[0]["report"]
-        previous_report = history[1]["report"]
+    def _days_from_now(value: str) -> Optional[int]:
+        try:
+            return (datetime.now() - datetime.strptime(value, "%Y-%m-%d %H:%M:%S")).days
+        except (TypeError, ValueError):
+            return None
+
+    comparable_history = [item for item in history if item.get("analysis_type") == history[0].get("analysis_type")]
+    if len(comparable_history) >= 2:
+        st.markdown("#### 최근 분석 비교 (동일 자세 기준)")
+        latest_report = comparable_history[0]["report"]
+        previous_report = comparable_history[1]["report"]
         for comparison in compare_posture_reports(previous_report, latest_report):
             st.write(f"- **{comparison['metric']}**: {comparison['comparison']} ({comparison['detail']})")
+        week_count = 0
+        month_count = 0
+        for item in comparable_history:
+            days = _days_from_now(item.get("analysis_date"))
+            if days is None:
+                continue
+            if days <= 7:
+                week_count += 1
+            if days <= 30:
+                month_count += 1
+        st.caption(f"주간 분석 횟수: {week_count}회 | 월간 분석 횟수: {month_count}회")
+    elif len(history) > 0:
+        st.info("같은 자세 기준으로 비교할 이전 데이터가 아직 없습니다.")
     return history
 
 
@@ -387,17 +496,16 @@ def render_posture_analysis(model_path: Optional[Path] = None) -> None:
     이 메뉴에서는:
     - 브라우저 권한 요청 후 웹캠을 실행합니다
     - MediaPipe 기반으로 신체 관절을 실시간 인식합니다
-    - 전신/상체/하체 및 정면/측면 분석을 제공합니다
-    - 스쿼트 동작(무릎·허리·엉덩이)을 분석합니다
+    - 서 있는 자세 또는 앉아 있는 자세를 선택해 분석합니다
+    - 실제 인식된 관절 기반으로 정렬/균형 분석과 단일 운동 추천을 제공합니다
     """)
 
-    col1, col2 = st.columns(2)
-
-    with col1:
-        analysis_type = st.radio("분석 종류", ["전신 자세", "상체 자세", "하체 자세"], key="analysis_type")
-
-    with col2:
-        view_angle = st.radio("촬영 각도", ["정면", "측면"], key="view_angle")
+    posture_mode = st.radio(
+        "분석 자세 선택",
+        ["서 있는 자세 분석", "앉아 있는 자세 분석"],
+        key="posture_mode",
+        horizontal=True,
+    )
 
     posture_state_defaults = {
         "pose_detector": None,
@@ -408,65 +516,64 @@ def render_posture_analysis(model_path: Optional[Path] = None) -> None:
         "posture_camera_active": False,
         "posture_camera_error": "",
         "latest_posture_analysis": None,
+        "captured_posture_report": None,
         "user_id": "default-user",
     }
     for state_name, default_value in posture_state_defaults.items():
         if state_name not in st.session_state:
             st.session_state[state_name] = default_value
-    if "squat_analyzer" not in st.session_state:
-        st.session_state["squat_analyzer"] = SquatAnalyzer()
-
     user_id = st.text_input("사용자 ID", value=str(st.session_state.get("user_id", "default-user")), key="camera_user_id")
     st.session_state["user_id"] = user_id.strip() or "default-user"
 
-    control_col1, control_col2 = st.columns(2)
-    with control_col1:
-        if st.button(
-            "🎬 카메라 시작",
-            key="start_posture_camera",
-            use_container_width=True,
-            disabled=bool(st.session_state.get("posture_camera_active", False)),
-        ):
-            st.session_state["posture_camera_active"] = True
-            st.session_state["posture_camera_error"] = ""
-            st.session_state["posture_stream_started_at"] = time.time()
-            st.session_state["posture_video_processor"] = None
-            st.session_state["posture_processor_config"] = ""
-            st.session_state["squat_analyzer"].reset()
-            st.rerun()
-    with control_col2:
-        if st.button(
-            "🛑 카메라 종료",
-            key="stop_posture_camera",
-            use_container_width=True,
-            disabled=not bool(st.session_state.get("posture_camera_active", False)),
-        ):
-            processor = st.session_state.get("posture_video_processor")
-            if isinstance(processor, PostureVideoProcessor):
-                report = processor.build_analysis_report()
-                try:
-                    report["id"] = save_posture_analysis(st.session_state["user_id"], report)
-                    st.session_state["latest_posture_analysis"] = report
-                    if int(report.get("squat_count", 0)) > 0:
-                        elapsed = max(
-                            0.0,
-                            time.time() - float(st.session_state.get("posture_stream_started_at", time.time())),
-                        )
-                        save_exercise_record(
-                            st.session_state["user_id"],
-                            "스쿼트",
-                            duration_seconds=elapsed,
-                            repetitions=int(report.get("squat_count", 0)),
-                            posture_accuracy=float(report.get("confidence_percent", 0)),
-                            notes=f"AI 카메라 자세 분석 #{report['id']}",
-                            source_type="posture_analysis",
-                            source_id=int(report["id"]),
-                        )
-                except (RuntimeError, OSError, sqlite3.Error) as error:
-                    st.session_state["posture_camera_error"] = f"자세 분석 기록 저장 실패: {error}"
-            st.session_state["posture_camera_active"] = False
-            st.session_state["posture_stream_started_at"] = 0.0
-            st.rerun()
+    analysis_guides = {
+        "서 있는 자세 분석": [
+            "머리·어깨·골반·무릎·발목의 수직 정렬",
+            "좌우 균형 및 비대칭 여부",
+            "자세 안정성과 체중 분산 상태",
+        ],
+        "앉아 있는 자세 분석": [
+            "목·어깨·척추·골반 정렬",
+            "앉은 자세의 좌우 균형",
+            "허리/상체의 안정성",
+        ],
+    }
+    guide_items = analysis_guides.get(posture_mode, [])
+    if guide_items:
+        st.markdown("#### 현재 선택 분석 항목")
+        for guide in guide_items:
+            st.write(f"- {guide}")
+
+    view_mode = st.radio(
+        "카메라 화면 크기",
+        ["일반 보기", "크게 보기"],
+        index=1,
+        key="posture_camera_view_mode",
+        horizontal=True,
+    )
+    is_large_view = view_mode == "크게 보기"
+
+    def save_current_posture_report(require_available: bool = False) -> Optional[Dict[str, Any]]:
+        processor = st.session_state.get("posture_video_processor")
+        if not isinstance(processor, PostureVideoProcessor):
+            st.session_state["posture_camera_error"] = "아직 분석 가능한 프레임이 없습니다. 카메라를 켠 뒤 전신이 보이도록 촬영해 주세요."
+            return None
+
+        captured_report = st.session_state.get("captured_posture_report")
+        report = captured_report if isinstance(captured_report, dict) else processor.build_analysis_report()
+        if require_available and not bool(report.get("available", False)):
+            st.session_state["posture_camera_error"] = (
+                "촬영 데이터가 부족해 신뢰할 수 있는 분석을 완료할 수 없습니다. "
+                "신체가 화면에서 잘리지 않게 다시 촬영해 주세요."
+            )
+            return None
+        try:
+            report["id"] = save_posture_analysis(st.session_state["user_id"], report)
+            st.session_state["latest_posture_analysis"] = report
+            st.session_state["captured_posture_report"] = report
+        except (RuntimeError, OSError, sqlite3.Error) as error:
+            st.session_state["posture_camera_error"] = f"자세 분석 기록 저장 실패: {error}"
+            return None
+        return report
 
     camera_error = st.session_state.get("posture_camera_error", "")
     if camera_error:
@@ -485,6 +592,15 @@ def render_posture_analysis(model_path: Optional[Path] = None) -> None:
         st.error("OpenCV(cv2)를 불러오지 못했습니다. 카메라 분석 기능을 사용할 수 없습니다.")
         return
 
+    preview_col_ratio = [1, 14, 1] if is_large_view else [1, 10, 1]
+    _, preview_center, _ = st.columns(preview_col_ratio)
+
+    with preview_center:
+        if posture_mode == "앉아 있는 자세 분석":
+            st.caption("앉은 자세 가이드: 의자에 앉아 어깨·골반·상체가 화면에 보이도록 촬영해 주세요.")
+        else:
+            st.caption("서 있는 자세 가이드: 머리부터 발끝까지 화면에 보이도록 1~2m 거리에서 촬영해 주세요.")
+
     if st.session_state.get("posture_camera_active", False):
         try:
             detector = st.session_state.get("pose_detector")
@@ -502,14 +618,7 @@ def render_posture_analysis(model_path: Optional[Path] = None) -> None:
             st.session_state["posture_camera_active"] = False
             return
 
-        # WebRTC factory는 별도 스레드에서 호출될 수 있으므로 Streamlit
-        # session_state를 닫힌 함수 안에서 읽지 않고 객체를 지역 변수로 전달합니다.
-        squat_analyzer = st.session_state.get("squat_analyzer")
-        if not isinstance(squat_analyzer, SquatAnalyzer):
-            squat_analyzer = SquatAnalyzer()
-            st.session_state["squat_analyzer"] = squat_analyzer
-
-        processor_config = f"{model_path}|{analysis_type}|{view_angle}"
+        processor_config = f"{model_path}|{posture_mode}"
         processor = st.session_state.get("posture_video_processor")
         if (
             not isinstance(processor, PostureVideoProcessor)
@@ -517,9 +626,7 @@ def render_posture_analysis(model_path: Optional[Path] = None) -> None:
         ):
             processor = PostureVideoProcessor(
                 detector=detector,
-                squat_analyzer=squat_analyzer,
-                analysis_type=analysis_type,
-                view_angle=view_angle,
+                posture_mode=posture_mode,
             )
             st.session_state["posture_video_processor"] = processor
             st.session_state["posture_processor_config"] = processor_config
@@ -536,49 +643,147 @@ def render_posture_analysis(model_path: Optional[Path] = None) -> None:
             "turn_camera_on": "카메라 켜기",
             "turn_camera_off": "카메라 끄기",
         }
-        ctx = webrtc_streamer(
-            key="posture-analysis-webrtc",
-            mode=WebRtcMode.SENDRECV,
-            rtc_configuration=rtc_config,
-            media_stream_constraints={
-                "video": {
-                    "width": {"ideal": 1280},
-                    "height": {"ideal": 720},
-                    "frameRate": {"ideal": 30},
+        target_width = 1920 if is_large_view else 1280
+        target_height = 1080 if is_large_view else 720
+        video_style = {
+            "width": "100%",
+            "maxHeight": "78vh" if is_large_view else "62vh",
+            "height": "auto",
+            "objectFit": "contain",
+            "background": "#000",
+            "borderRadius": "12px",
+        }
+        with preview_center:
+            ctx = webrtc_streamer(
+                key="posture-analysis-webrtc",
+                mode=WebRtcMode.SENDRECV,
+                rtc_configuration=rtc_config,
+                media_stream_constraints={
+                    "video": {
+                        "width": {"ideal": target_width},
+                        "height": {"ideal": target_height},
+                        "frameRate": {"ideal": 30},
+                        "facingMode": "user",
+                    },
+                    "audio": False,
                 },
-                "audio": False,
-            },
-            video_frame_callback=processor.process_frame,
-            async_processing=False,
-            desired_playing_state=True,
-            sendback_video=True,
-            media_toggle_controls=True,
-            video_html_attrs={"autoPlay": True, "playsInline": True, "muted": True, "controls": False},
-            translations=translations,
-        )
+                video_frame_callback=processor.process_frame,
+                async_processing=False,
+                desired_playing_state=True,
+                sendback_video=True,
+                media_toggle_controls=True,
+                video_html_attrs={
+                    "autoPlay": True,
+                    "playsInline": True,
+                    "muted": True,
+                    "controls": False,
+                    "style": video_style,
+                },
+                translations=translations,
+            )
 
-        st.info("여러 카메라가 있으면 위 영상 영역의 카메라 장치 선택 목록에서 원하는 장치를 고를 수 있습니다.")
-        render_posture_diagnostics(
-            processor,
-            float(st.session_state.get("posture_stream_started_at", time.time())),
-            ctx,
-        )
+            st.info("여러 카메라가 있으면 위 영상 영역의 카메라 장치 선택 목록에서 원하는 장치를 고를 수 있습니다.")
+            render_posture_diagnostics(
+                processor,
+                float(st.session_state.get("posture_stream_started_at", time.time())),
+                ctx,
+            )
     else:
-        st.info("카메라가 꺼져 있습니다. [🎬 카메라 시작] 버튼을 누르면 브라우저가 카메라 권한을 요청합니다.")
+        with preview_center:
+            st.info("카메라가 꺼져 있습니다. 아래 [🎬 카메라 시작] 버튼을 누르면 브라우저가 카메라 권한을 요청합니다.")
+
+    camera_status_col1, camera_status_col2 = st.columns(2)
+    with camera_status_col1:
+        st.metric("카메라 상태", "실행 중" if st.session_state.get("posture_camera_active", False) else "중지")
+    with camera_status_col2:
+        processor = st.session_state.get("posture_video_processor")
+        capture_ready = isinstance(processor, PostureVideoProcessor) and processor.get_latest_snapshot().get("detected", False)
+        st.metric("촬영 가능 상태", "가능" if capture_ready else "대기")
+
+    control_col1, control_col2, control_col3, control_col4, control_col5 = st.columns(5)
+    with control_col1:
+        if st.button(
+            "🎬 카메라 시작",
+            key="start_posture_camera",
+            use_container_width=True,
+            disabled=bool(st.session_state.get("posture_camera_active", False)),
+        ):
+            st.session_state["posture_camera_active"] = True
+            st.session_state["posture_camera_error"] = ""
+            st.session_state["posture_stream_started_at"] = time.time()
+            st.session_state["posture_video_processor"] = None
+            st.session_state["posture_processor_config"] = ""
+            st.session_state["captured_posture_report"] = None
+            st.session_state["latest_posture_analysis"] = None
+            st.rerun()
+    with control_col2:
+        if st.button(
+            "📸 촬영",
+            key="capture_posture_frame",
+            use_container_width=True,
+            disabled=not bool(st.session_state.get("posture_camera_active", False)),
+        ):
+            processor = st.session_state.get("posture_video_processor")
+            if not isinstance(processor, PostureVideoProcessor):
+                st.session_state["posture_camera_error"] = "촬영할 프레임이 아직 없습니다. 카메라 권한 허용 후 자세가 화면에 보이게 조정해 주세요."
+            else:
+                st.session_state["captured_posture_report"] = processor.build_analysis_report()
+                st.session_state["posture_camera_error"] = ""
+                st.success("현재 자세 프레임을 촬영했습니다. [분석 시작]을 눌러 결과를 저장하세요.")
+            st.rerun()
+    with control_col3:
+        if st.button(
+            "📊 분석 시작",
+            key="run_posture_analysis_now",
+            use_container_width=True,
+            disabled=not bool(st.session_state.get("posture_camera_active", False)),
+        ):
+            report = save_current_posture_report(require_available=True)
+            if report is not None:
+                st.success("촬영 데이터를 기반으로 분석 결과를 저장했습니다.")
+                st.rerun()
+    with control_col4:
+        if st.button(
+            "🔄 다시 촬영",
+            key="retake_posture_capture",
+            use_container_width=True,
+            disabled=not bool(st.session_state.get("posture_camera_active", False)),
+        ):
+            st.session_state["captured_posture_report"] = None
+            st.session_state["latest_posture_analysis"] = None
+            st.session_state["posture_camera_error"] = ""
+            st.session_state["posture_video_processor"] = None
+            st.session_state["posture_processor_config"] = ""
+            st.rerun()
+    with control_col5:
+        if st.button(
+            "🛑 카메라 종료",
+            key="stop_posture_camera",
+            use_container_width=True,
+            disabled=not bool(st.session_state.get("posture_camera_active", False)),
+        ):
+            save_current_posture_report(require_available=False)
+            st.session_state["posture_camera_active"] = False
+            st.session_state["posture_stream_started_at"] = 0.0
+            st.rerun()
 
     latest_report = st.session_state.get("latest_posture_analysis")
     if latest_report:
         render_posture_report(latest_report)
+        render_single_posture_recommendation(st.session_state["user_id"], latest_report)
         if st.button("🤖 이 분석으로 맞춤 운동 추천 보기", key="go_to_posture_recommendations", use_container_width=True):
             st.session_state["current_menu"] = "🤖 AI 맞춤 운동 추천"
             st.session_state["show_recommendations"] = True
             st.session_state["recommendation_posture_source"] = latest_report
+            single = st.session_state.get("camera_final_recommendation")
+            if isinstance(single, dict):
+                st.session_state["dashboard_exercise"] = _library_to_app_exercise_name(str(single.get("exercise_name", "")))
             st.rerun()
 
     render_posture_history(st.session_state["user_id"])
 
     st.markdown("---")
-    st.info("💡 팁: 밝은 환경에서 카메라와 1~2m 거리 유지, 전신이 화면에 보이도록 촬영해 주세요.")
+    st.info("💡 팁: 밝은 환경에서 촬영하고, 선택한 자세(서기/앉기)의 핵심 관절이 화면에서 잘리지 않도록 맞춰 주세요.")
 
 
 def render_posture_analysis_legacy() -> None:
@@ -600,7 +805,16 @@ def render_workout_recommendations() -> None:
         key="recommendation_user_id",
     ).strip() or "default-user"
     st.session_state["user_id"] = user_id
-    focused_default = st.session_state.get("dashboard_exercise", EXERCISES[0])
+    single_camera_recommendation = st.session_state.get("camera_final_recommendation")
+    if isinstance(single_camera_recommendation, dict):
+        st.info(
+            "최근 카메라 분석의 단일 추천 연결: "
+            f"{_library_to_app_exercise_name(str(single_camera_recommendation.get('exercise_name', '')))}"
+        )
+    single_default = None
+    if isinstance(single_camera_recommendation, dict):
+        single_default = _library_to_app_exercise_name(str(single_camera_recommendation.get("exercise_name", "")))
+    focused_default = st.session_state.get("dashboard_exercise", single_default or EXERCISES[0])
     focused_exercise = st.selectbox(
         "추천 중점 운동",
         EXERCISES,
@@ -610,6 +824,13 @@ def render_workout_recommendations() -> None:
     )
     st.session_state["dashboard_exercise"] = focused_exercise
 
+    if isinstance(single_camera_recommendation, dict):
+        with st.expander("🎯 카메라 분석 단일 추천 요약", expanded=True):
+            st.write(f"- 최종 추천 운동: **{_library_to_app_exercise_name(str(single_camera_recommendation.get('exercise_name', '')))}**")
+            st.write(f"- 추천 이유: {single_camera_recommendation.get('reason', '정보 없음')}")
+            st.write(f"- 추천 목표: {single_camera_recommendation.get('target', '정보 없음')}")
+            st.write(f"- 주의사항: {single_camera_recommendation.get('precautions', '정보 없음')}")
+
     latest_history = load_posture_history(user_id, limit=2)
     posture_report = st.session_state.get("recommendation_posture_source")
     if not isinstance(posture_report, dict):
@@ -617,7 +838,6 @@ def render_workout_recommendations() -> None:
     if posture_report:
         st.info(
             f"최근 카메라 분석 연결됨: {posture_report.get('analysis_type', '자세')} / "
-            f"{posture_report.get('view_angle', '촬영 각도')} / "
             f"신뢰도 {float(posture_report.get('confidence_percent', 0)):.1f}%"
         )
         if not bool(posture_report.get("available", False)):

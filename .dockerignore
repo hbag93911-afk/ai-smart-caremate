@@ -1,0 +1,12 @@
+.git
+.gitignore
+.venv
+__pycache__
+*.pyc
+*.pyo
+*.pyd
+*.db
+BACKUP_BEFORE_CLEANUP
+_archive
+checkpoints
+files
